@@ -1,6 +1,6 @@
 # HOKSE User Guide
 
-v1.10.6 · 28 November 2026 · Visual step-by-step walkthroughs at your own pace.
+v1.10.7 · 29 November 2026 · Visual step-by-step walkthroughs at your own pace.
 
 Website: [Open HOKSE](https://web-education.onrender.com) (no installation needed · bilingual interface).
 
@@ -245,7 +245,7 @@ Manage your profile, verified email, privacy preferences, rolling 30-day credit 
 
 ### Step 2: Compare Free, Plus and Pro plans & credit rules
 ![Plan & Billing 3-tier comparison annotated](/guide/en/13-02-billing.webp)
-- **③** All plans run on a **rolling 30-day cycle**: **Free** (HK$0 · 100 credits / 30 days, rolling 7-day cap of 30 credits, Lite models), **Plus** (HK$39 · 2,000 credits, Most popular, all models + 4 Plus features), and **Pro** (HK$79 · 5,000 credits, all Pro exclusives).
+- **③** All plans run on a **rolling 30-day cycle**: **Free** (HK$0 · 100 credits / 30 days, rolling 7-day cap of 30 credits, Lite models), **Plus** (HK$48 · 2,000 credits, Most popular, all models + 4 Plus features), and **Pro** (HK$98 · 5,000 credits, all Pro exclusives).
 - **④** **Upgrade carryover & resets**: Upgrading immediately restarts your 30-day cycle and stacks unused remaining credits onto your new allowance; renewals and downgrades reset cleanly to the target allowance at cycle end (Free credits never roll over).
 
 ### Credit billing & account safeguards
@@ -273,6 +273,11 @@ Quick answers to everyday hiccups alongside key platform boundaries and privacy 
 
 ## 15. What's New
 <!-- guide: {"id":"changelog","group":"account","plan":"Free"} -->
+
+**v1.10.7 · Plan pricing update · 29 November 2026**
+
+- Updated paid plan pricing to **Plus** HK$48 / 30 days (2,000 credits) and **Pro** HK$98 / 30 days (5,000 credits); **Free** stays HK$0 (100 credits).
+- Synced Plan & Billing, bilingual user guides and guide screenshots.
 
 **v1.10.6 · Visual step-by-step User Guide & tiered sidebar · 28 November 2026**
 

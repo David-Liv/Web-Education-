@@ -9,7 +9,7 @@ import { isAllowedModel, isLiteModel, modelDisplayName, modelPurposes } from '..
 import type { ModelPurpose } from '../src/model-catalog.ts';
 
 const plans: PlanId[] = ['Free', 'Plus', 'Pro'];
-const CURRENT_POLICY_SCHEMA = 2;
+const CURRENT_POLICY_SCHEMA = 3;
 const CYCLE_MS = BILLING_CYCLE_DAYS * 86400000;
 const WEEK_MS = 7 * 86400000;
 export const defaults = ['pggo-抗截断-gemini-3.5-flash-lite', 'pggo-抗截断-gemini-3.8-flash', 'pggo-抗截断-gemini-4-argon'];
@@ -28,8 +28,8 @@ export function initialPolicy(): BillingPolicy {
     models,
     plans: {
       Free: { price: 0, credits: 100, weeklyCredits: FREE_WEEKLY_DEFAULT, models: lite, defaultModel: defaults[0] },
-      Plus: { price: 39, credits: 2000, weeklyCredits: null, models: [...all], defaultModel: defaults[1] },
-      Pro: { price: 79, credits: 5000, weeklyCredits: null, models: [...all], defaultModel: defaults[2] },
+      Plus: { price: 48, credits: 2000, weeklyCredits: null, models: [...all], defaultModel: defaults[1] },
+      Pro: { price: 98, credits: 5000, weeklyCredits: null, models: [...all], defaultModel: defaults[2] },
     },
   };
 }
@@ -48,13 +48,14 @@ function permitted(policy: BillingPolicy, plan: PlanId, model: string) {
 function planDefault(policy: BillingPolicy, plan: PlanId, purpose: ModelPurpose) {
   return policy.plans[plan].defaultModels?.[purpose] ?? policy.plans[plan].defaultModel;
 }
-// Old JSON settings need no DDL migration. Preserve admin custom edits once migrated to schema v2.
+// Old JSON settings need no DDL migration. Preserve admin custom edits once migrated to the latest schema.
 export function migrateModelPolicy(input: BillingPolicy): BillingPolicy {
   const p = structuredClone(input);
   p.reviewModel ??= defaults[1];
   p.models = Object.fromEntries(Object.entries(p.models).filter(([id]) => isAllowedModel(id)));
   const enabledIds = Object.entries(p.models).filter(([, m]) => m.enabled).map(([id]) => id);
-  if ((p.schemaVersion ?? 1) < CURRENT_POLICY_SCHEMA) {
+  const schema = p.schemaVersion ?? 1;
+  if (schema < 2) {
     if (p.plans.Free.credits === 500) p.plans.Free.credits = 100;
     if (p.plans.Free.weeklyCredits === undefined) p.plans.Free.weeklyCredits = FREE_WEEKLY_DEFAULT;
     if (p.plans.Plus.weeklyCredits === undefined) p.plans.Plus.weeklyCredits = null;
@@ -69,6 +70,12 @@ export function migrateModelPolicy(input: BillingPolicy): BillingPolicy {
     }
     p.plans.Plus.models = [...new Set([...p.plans.Plus.models, ...enabledIds])];
     p.plans.Pro.models = [...new Set([...p.plans.Pro.models, ...enabledIds])];
+  }
+  if (schema < 3) {
+    if (p.plans.Plus.price === 39) p.plans.Plus.price = 48;
+    if (p.plans.Pro.price === 79) p.plans.Pro.price = 98;
+  }
+  if (schema < CURRENT_POLICY_SCHEMA) {
     p.schemaVersion = CURRENT_POLICY_SCHEMA;
   }
   for (const id of plans) {

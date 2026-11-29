@@ -11,7 +11,7 @@
 
 指定試用帳戶可使用負責人私下分配的短密碼；一般邀請／首次設定仍至少10字元。登入、重設後重新登入及最新邀請說明已同步至中英文指南；密碼不在公開文件中列出。
 
-管理員在 `/developer?tab=model` 管理共用 API URL／Key／協議及草稿測試；學生模型改由套餐規則與個人選擇決定。新增 `/billing` 完整模擬帳單、Free/Plus/Pro（500/2000/5000 credit）、服務端原子預留／結算及管理用量日誌；管理設定在 `?tab=billing`，日誌在 `?tab=usage`。不收集付款資料、不真實收費。規則見 [已批准方案](docs/billing-credits-ai-logs-plan.md)，驗收見 [套餐與日誌驗證](docs/billing-verification.md)。
+管理員在 `/developer?tab=model` 管理共用 API URL／Key／協議及草稿測試；學生模型改由套餐規則與個人選擇決定。新增 `/billing` 完整模擬帳單、Free/Plus/Pro（HK$0 · 100 / HK$48 · 2,000 / HK$98 · 5,000 credit，30 天滾動週期）、服務端原子預留／結算及管理用量日誌；管理設定在 `?tab=billing`，日誌在 `?tab=usage`。不收集付款資料、不真實收費。規則見 [已批准方案](docs/billing-credits-ai-logs-plan.md)，驗收見 [套餐與日誌驗證](docs/billing-verification.md)。
 
 數學外部資料見 [By Topic 提取說明](docs/research/maths-index-extraction.md)。已整理 585 道歷屆卷二題與 23 道牛津樣本練習的元資料，另有 73 個課題文件連結；可從「學習資源 → 數學 By Topic 題目索引」篩選與下載 CSV。外部索引未匯入正式測驗題庫。
 

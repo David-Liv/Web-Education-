@@ -6,9 +6,9 @@
 
 | 套餐 | 演示月费 | 每月 credit | 允许的模型类别 | 建议默认模型 |
 | --- | ---: | ---: | --- | --- |
-| Free | HK$0 | 500 | Flash Lite、Flash | Flash Lite |
-| Plus | HK$39 | 2,000 | Flash Lite、Flash | 3.8 Flash |
-| Pro | HK$79 | 5,000 | Flash Lite、Flash、4 Argon | 4 Argon |
+| Free | HK$0 | 100（每週上限 30） | Flash Lite | Flash Lite |
+| Plus | HK$48 | 2,000 | 全部開放模型 | 3.8 Flash |
+| Pro | HK$98 | 5,000 | 全部開放模型 | 4 Argon |
 
 价格为模拟交易的展示参数，不是真实收费。管理员可修改套餐价格、额度、允许模型及默认模型。Free 也可选择 Flash；Plus 初始区别主要是更高额度。无需 AI 的资料、笔记、日历及固定学习内容保持可用。
 

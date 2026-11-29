@@ -51,10 +51,10 @@ test('approved two-tier defaults, 100/2000/5000 quotas, weekly Free limit, and H
 });
 
 test('mock checkout charges full 30-day price (no proration exploit), carries over remaining balance on upgrade, and never calls AI', async () => { const f = await fixture(); try {
-  // Unused Free (100 left) upgrades to Plus -> full HK$39, fresh 30-day cycle, 2000 + 100 = 2100.
+  // Unused Free (100 left) upgrades to Plus -> full HK$48, fresh 30-day cycle, 2000 + 100 = 2100.
   const id = crypto.randomUUID(), o = await f.call('/billing/orders', 'POST', { target: 'Plus', requestId: id });
   assert.equal(o.status, 201);
-  assert.equal(o.data.amount, 39);
+  assert.equal(o.data.amount, 48);
   assert.equal(o.data.carryover, 100);
   assert.equal((await f.call('/billing/orders', 'POST', { target: 'Plus', requestId: id })).data.id, o.data.id);
   assert.equal((await f.call(`/billing/orders/${o.data.id}/pay`, 'POST', { channel: 'mock-card' }, 'other')).status, 404);
@@ -143,7 +143,7 @@ test('downgrade, cancellation and 30-day rolling cycle reset clear carryover so 
   assert.equal(renewed.available, 2000);
   // Upgrade Plus -> Pro mid-cycle -> carries over 2,000 to 7,000 for fresh 30 days, then cancel -> resets to Free 100 after 30 days.
   const upPro = await b.order(f.identities.student.id, 'Pro', crypto.randomUUID());
-  assert.equal(upPro.amount, 79);
+  assert.equal(upPro.amount, 98);
   await b.pay(f.identities.student.id, upPro.id, 'mock-fps');
   assert.equal((await b.view(f.identities.student.id)).available, 7000);
   await b.subscription(f.identities.student.id, 'cancel');
@@ -254,11 +254,18 @@ test('legacy v1 policy auto-migrates 500->100 Free + lite-only Free + all-model 
       },
     };
     const migrated = migrateModelPolicy(v1Policy);
-    assert.equal(migrated.schemaVersion, 2);
+    assert.equal(migrated.schemaVersion, 3);
     assert.equal(migrated.plans.Free.credits, 100);
     assert.equal(migrated.plans.Free.weeklyCredits, 30);
+    assert.equal(migrated.plans.Plus.price, 48);
+    assert.equal(migrated.plans.Pro.price, 98);
     assert.deepEqual(migrated.plans.Free.models, [defaults[0], 'pggo-抗截断-gemini-3.1-flash-lite']);
     assert.ok(migrated.plans.Plus.models.includes(defaults[2]));
+    // Legacy v2 policy with custom admin prices preserves custom prices while upgrading to schema v3.
+    const customV2 = migrateModelPolicy({ ...migrated, schemaVersion: 2, plans: { ...migrated.plans, Plus: { ...migrated.plans.Plus, price: 55 }, Pro: { ...migrated.plans.Pro, price: 110 } } });
+    assert.equal(customV2.schemaVersion, 3);
+    assert.equal(customV2.plans.Plus.price, 55);
+    assert.equal(customV2.plans.Pro.price, 110);
     await f.app.store.db.prepare("INSERT INTO settings VALUES('billing-policy',?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(JSON.stringify(v1Policy));
     const old=(await f.call('/billing')).data.account; delete old.models; old.plan='Pro'; old.model='bdgo-gemini-4-argon';
     await f.app.store.db.prepare('UPDATE billing_accounts SET body=? WHERE user_id=?').run(JSON.stringify(old),f.identities.student.id);
