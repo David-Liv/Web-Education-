@@ -21,6 +21,10 @@ Subagent preferences supplied by the user remain applicable; this file does not 
 
 - Keep all live verification, AI chat smoke tests, and persistent test chat histories inside the single dedicated student test account (`qa-test`, credentials stored privately in ignored `.data/test-account.private.json`). Do not run ad-hoc live tests against real student accounts or create throwaway test users when `qa-test` can be reused, and retain its test chats so history remains inspectable.
 
+## Push and deploy to Render
+
+- After completing and verifying a change, stage only task-relevant files, commit, push to `origin main`, and confirm `HOKSE checks` CI passes (Render auto-deploys from `main` once checks pass). Skip pushing only when the user asks for local-only/draft work.
+
 ## Agent skills
 
 ### Issue tracker
