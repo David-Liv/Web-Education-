@@ -964,6 +964,13 @@ body.dse-calc-open .app-main{padding-right:326px;transition:padding-right .2s ea
 .starbean-pet-shell.is-docked-right .starbean-popover{right:42px;left:auto}
 .starbean-pet-shell.is-docked-left .starbean-popover{left:42px;right:auto}
 .starbean-bubble.tone-alert{background:#fff8f5;border-color:#c9503d;color:#7a2a1f}
+.starbean-bubble.tone-done{background:#f5fbf6;border-color:#1e6b4f;color:#164232}
+.starbean-bubble.is-clickable{cursor:pointer;text-align:left;transition:background .15s,border-color .15s,transform .15s,box-shadow .15s}
+.starbean-bubble.is-clickable:hover{background:#edf7f1;border-color:#194d3b;transform:translateY(-1px);box-shadow:0 10px 26px rgba(20,52,39,.19)}
+.starbean-bubble.is-clickable.tone-alert:hover{background:#ffefe9;border-color:#b43d2a}
+.starbean-bubble.is-clickable:focus-visible{outline:2px solid #245f4b;outline-offset:2px}
+.starbean-bubble-arrow{flex-shrink:0;opacity:.78;transition:transform .15s,opacity .15s}
+.starbean-bubble.is-clickable:hover .starbean-bubble-arrow{transform:translateX(2px);opacity:1}
 .starbean-bubble-link{border:0;background:#245f4b;color:#fff;font-size:11px;font-weight:600;padding:3px 8px;border-radius:6px;white-space:nowrap;flex-shrink:0}
 .starbean-bubble-link:hover{background:#1b4c3d}
 .starbean-bubble-close{border:0;background:transparent;color:#627067;width:20px;height:20px;border-radius:5px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}

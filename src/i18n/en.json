@@ -3761,5 +3761,8 @@
   "偵測到薄弱環節（{0}），要看看弱項報告嗎？": "Weak spot detected ({0}) — wanna check your report?",
   "查看報告": "Check report",
   "偵測到薄弱環節": "Weak spot detected",
-  "你在「{0}」最近遇到重複困難，要查看弱項診斷報告嗎？": "You've hit repeated friction in \"{0}\" — do you want to check your weak-spot report?"
+  "你在「{0}」最近遇到重複困難，要查看弱項診斷報告嗎？": "You've hit repeated friction in \"{0}\" — do you want to check your weak-spot report?",
+  "生成完成！": "Done!",
+  "生成完成！點我回到對話": "Done! Click to return to chat",
+  "AI 生成失敗，點我回到對話重試": "AI generation failed. Click to retry in chat"
 }

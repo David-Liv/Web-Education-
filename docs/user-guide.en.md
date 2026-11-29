@@ -1,6 +1,6 @@
 # HOKSE User Guide
 
-v1.10.7 · 29 November 2026 · Visual step-by-step walkthroughs at your own pace.
+v1.10.8 · 29 November 2026 · Visual step-by-step walkthroughs at your own pace.
 
 Website: [Open HOKSE](https://web-education.onrender.com) (no installation needed · bilingual interface).
 
@@ -39,7 +39,7 @@ Start each day from Today's learning checklist with the interactive Starbean com
 
 ### Step 2: Starbean interactive quick menu
 ![Starbean pet quick menu annotated](/guide/en/02-02-starbean.webp)
-- **④** Use the top-bar **Starbean** pill to show or hide your companion; it types on a mini laptop during AI work and wears reading glasses during focus mode.
+- **④** Use the top-bar **Starbean** pill to show or hide your companion; AI Study Room generations keep running even after you leave the page, with Starbean showing live progress and a celebratory bubble when done — click the bubble text directly to jump straight back to that chat (or use the fallback toast when Starbean is hidden).
 - **⑤** Single-click Starbean for shortcuts (Start Focus, DSE Calculator, Ask AI, playful triggers, and 4 local colours + 4 accessories); double-click to pet or drag to snap to either edge.
 
 ## 3. Subject topics and DSE Calculator
@@ -77,7 +77,7 @@ Pick a teaching method to study with formulas, interactive visuals, checked quic
 ### Step 2: Explore formulas, visuals and composer tools
 ![AI Study Room visual plot and composer annotated](/guide/en/04-02-chat-practice.webp)
 - **④** Replies can render tables, KaTeX math, plots, geometry, concept maps and simple circuits — enlarge or download SVG/PNG at no credit cost.
-- **⑤** Write your question and where you got stuck (`Shift+Enter` for new line; attachments are kept for reference alongside text). Started replies keep saving even if you switch pages.
+- **⑤** Write your question and where you got stuck (`Shift+Enter` for new line; attachments are kept for reference alongside text). Switching pages or chats never aborts an active generation — only pressing Stop does — and clicking Starbean's “Done! Click to return to chat” bubble brings you straight back.
 
 ### Step 3: In-chat quick practice and follow-up suggestions
 ![AI Study Room practice exercise and follow-ups annotated](/guide/en/04-03-chat-exercise.webp)
@@ -273,6 +273,11 @@ Quick answers to everyday hiccups alongside key platform boundaries and privacy 
 
 ## 15. What's New
 <!-- guide: {"id":"changelog","group":"account","plan":"Free"} -->
+
+**v1.10.8 · Background AI Study Room generation & clickable Starbean return bubble · 29 November 2026**
+
+- AI Study Room replies, in-chat exercises and PDF lessons now keep generating in the background when you leave the page or switch chats, supporting concurrent chats and automatic post-reload tracking in invited mode.
+- Starbean celebrates on completion with a clickable “Done! Click to return to chat” bubble; clicking the bubble text during background generation, completion or failure jumps straight back to that chat (with a clickable toast fallback when Starbean is hidden).
 
 **v1.10.7 · Plan pricing update · 29 November 2026**
 

@@ -35,7 +35,7 @@ export const getQuiz=(id:string)=>api<{quiz:Quiz;questions:PublicQuestion[]}>(`/
 export async function uploadForumImage(blob:Blob):Promise<{id:string;mimeType:string;byteSize?:number;size?:number}>{const result=await fetch(base+'/forum/images',{method:'POST',credentials:'same-origin',headers:{'Content-Type':blob.type||'image/webp','X-Hokse-Client':'1'},body:blob});const data=await result.json();if(!result.ok){if(result.status===401&&realMode)window.dispatchEvent(new Event('hokse:unauthorized'));throw new ApiError(ui(data.error?.message??'圖片上傳失敗，請重試'),data.error?.code??'UPLOAD_FAILED',result.status)}return data;}
 const pendingMessages=new Map<string,{signature:string;requestId:string}>();
 export function clearPendingChat(id:string){pendingMessages.delete(id);sessionStorage.removeItem('hokse.chat.pending.'+id)}
-export async function streamChat(id:string,content:string,attachmentIds:string[],signal:AbortSignal,onDelta:(text:string)=>void,onMessage?:(message:ChatMessage,user?:ChatMessage)=>void,retryMessageId?:string,lesson?:{questionId?:string;lessonAction?:'next'|'revise';sourceDocumentId?:string;documentId?:string}){
+export async function streamChat(id:string,content:string,attachmentIds:string[],signal:AbortSignal,onDelta:(text:string)=>void,onMessage?:(message:ChatMessage,user?:ChatMessage)=>void,retryMessageId?:string,lesson?:{questionId?:string;lessonAction?:'next'|'revise';sourceDocumentId?:string;documentId?:string}):Promise<'done'|'error'|'aborted'>{
   const signature=JSON.stringify([content,attachmentIds,retryMessageId,lesson]);let pendingRequest=pendingMessages.get(id);
   if(!pendingRequest)try{pendingRequest=JSON.parse(sessionStorage.getItem('hokse.chat.pending.'+id)??'null')}catch{/* ignore malformed local metadata */}
   if(!pendingRequest||pendingRequest.signature!==signature){pendingRequest={signature,requestId:crypto.randomUUID()};pendingMessages.set(id,pendingRequest)}
@@ -47,11 +47,13 @@ export async function streamChat(id:string,content:string,attachmentIds:string[]
     const result=await fetch(`${base}/chats/${id}/messages${retryMessageId?'/'+retryMessageId+'/retry':''}`,{method:'POST',headers:{'Content-Type':'application/json','X-Hokse-Client':'1'},body:JSON.stringify({content,attachmentIds,requestId:pendingRequest.requestId,...lesson}),signal});
     if(!result.ok){const error=await result.json();throw new Error(ui(error.error?.message??'無法開始對話'))}
     if(!result.body)throw new Error('瀏覽器未提供串流回覆');
-    const reader=result.body.getReader(),decoder=new TextDecoder();let pending='',completed=false;
-    function frame(text:string){const lines=text.split('\n'),event=lines.find(s=>s.startsWith('event:'))?.slice(6).trim(),raw=lines.filter(s=>s.startsWith('data:')).map(s=>s.slice(5).trimStart()).join('\n');if(!raw)return;const data=JSON.parse(raw);if(event==='delta'){markAiStreaming(aiJobId);onDelta(data.text)}if(event==='message'&&onMessage)onMessage(data.message,data.user);if(event==='done')completed=true;if(event==='error')throw new Error(ui(data.message??'生成中斷'))}
+    const reader=result.body.getReader(),decoder=new TextDecoder();let pending='',completed=false;let lastMessage:ChatMessage|undefined;
+    function frame(text:string){const lines=text.split('\n'),event=lines.find(s=>s.startsWith('event:'))?.slice(6).trim(),raw=lines.filter(s=>s.startsWith('data:')).map(s=>s.slice(5).trimStart()).join('\n');if(!raw)return;const data=JSON.parse(raw);if(event==='delta'){markAiStreaming(aiJobId);onDelta(data.text)}if(event==='message'){lastMessage=data.message;if(data.message?.status==='streaming'&&data.message?.content?.trim())markAiStreaming(aiJobId);if(onMessage)onMessage(data.message,data.user)}if(event==='done')completed=true;if(event==='error')throw new Error(ui(data.message??'生成中斷'))}
     while(true){const {done,value}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});const frames=pending.split(/\r?\n\r?\n/);pending=frames.pop()??'';for(const text of frames)frame(text)}
     if(pending.trim())frame(pending);if(!completed)throw new Error('回覆未完成，可重試或重新載入');clearPendingChat(id);
-    finishAiWork(aiJobId,'done',{route:chatRoute});
+    const outcome:'done'|'error'|'aborted'=lastMessage?.practice?.failed?'error':lastMessage?.status==='interrupted'?'aborted':'done';
+    finishAiWork(aiJobId,outcome,{route:chatRoute});
+    return outcome;
   }catch(e){
     finishAiWork(aiJobId,(e as Error).name==='AbortError'?'aborted':'error',{route:chatRoute});
     throw e;

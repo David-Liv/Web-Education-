@@ -273,7 +273,7 @@ test('Harness 护栏 8（防 AI 屎山棘轮）：限制 useEffect 蔓延与 500
       'components.tsx': 3,
       'focus.tsx': 14,
       'pages/Forum.tsx': 5,
-      'pages/Learn.tsx': 5,
+      'pages/Learn.tsx': 4,
       'pages/Pilot.tsx': 3,
       'pages/PilotQuiz.tsx': 3,
       'pages/Quiz.tsx': 6,

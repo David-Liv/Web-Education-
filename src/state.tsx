@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { Catalog, Database, Chat, ChatMessage, Task } from './types';
 import { api, getBootstrap, getCatalog, realMode } from './api/client';
+import { cancelAllChatGenerations } from './chat-background';
 import { Login } from './Login';
 import { PartnerApp } from './partner/PartnerApp';
 import { ForumPage } from './pages/Forum';
@@ -80,7 +81,7 @@ export function AppProvider({ children }: {
         setError((e as Error).message);
     } }, []);
     useEffect(() => { void load(); }, [load]);
-    useEffect(() => { const loggedOut = () => { setDb(undefined); setCatalog(undefined); void load(); }; window.addEventListener('hokse:unauthorized', loggedOut); return () => window.removeEventListener('hokse:unauthorized', loggedOut); }, [load]);
+    useEffect(() => { const loggedOut = () => { cancelAllChatGenerations(); setDb(undefined); setCatalog(undefined); void load(); }; window.addEventListener('hokse:unauthorized', loggedOut); return () => window.removeEventListener('hokse:unauthorized', loggedOut); }, [load]);
     const setNetwork = (mode: string) => { localStorage.setItem('hokse.network', mode); setNetworkState(mode); toast(mode === 'normal' ? '已恢復正常連線' : mode === 'slow' ? '已開啟慢速網絡示範' : '已開啟連線失敗示範'); };
     const mutate = useCallback(async <T,>(path: string, method = 'POST', body?: unknown) => { try {
         const result = await api<T>(path, method, body);

@@ -7,10 +7,12 @@ import { useCalculator } from './calculator';
 import { Icon } from './components';
 import { ui, useInterfaceLanguage } from './i18n';
 import { StarBean } from './StarBean';
+import { StarBeanBubble } from './MascotBubble';
 import {
   STARBEAN_ACCESSORIES,
   STARBEAN_PALETTES,
   clearMascotReaction,
+  clearMascotReactionForRoute,
   emitMascotReaction,
   getMascotSnapshot,
   resolveMascotVisual,
@@ -57,12 +59,14 @@ export function StarBeanPill() {
   useInterfaceLanguage();
   const snap = useMascotSnapshot();
   const focus = useFocus();
+  const location = useLocation();
   const visual = resolveMascotVisual({
     dragging: false,
     jobs: snap.jobs,
     reaction: snap.reaction,
     focusRunning: focus.running,
     idlePhase: 'active',
+    currentPath: location.pathname,
   });
   const isHidden = snap.prefs.hidden;
   const isDocked = snap.prefs.dockedSide !== 'none';
@@ -107,7 +111,10 @@ export function StarBeanPill() {
         showShadow={false}
       />
       <span>{ui('星豆')}</span>
-      {(visual.aiBusy || visual.mood === 'sus' || visual.mood === 'error') && (
+      {(visual.aiBusy ||
+        visual.mood === 'sus' ||
+        visual.mood === 'error' ||
+        (visual.mood === 'celebrate' && Boolean(visual.actionRoute))) && (
         <i
           className={`starbean-status-dot ${
             visual.mood === 'sus' || visual.mood === 'error' ? 'tone-alert' : 'tone-ai'
@@ -183,6 +190,7 @@ export function StarBeanPet() {
 
   useEffect(() => {
     setMenuOpen(false);
+    clearMascotReactionForRoute(location.pathname);
   }, [location.pathname]);
 
   useEffect(() => {
@@ -269,6 +277,7 @@ export function StarBeanPet() {
     reaction: snap.reaction,
     focusRunning: focus.running,
     idlePhase,
+    currentPath: location.pathname,
   });
 
   const effectiveDock: StarBeanDockSide =
@@ -484,9 +493,31 @@ export function StarBeanPet() {
     visual.mood === 'sus' ? (displayLeft > vw / 2 ? 'left' : 'right') : facing;
 
   const activeAccessory: StarBeanAccessory = visual.autoGlasses ? 'glasses' : snap.prefs.accessory;
-  const showBubble = Boolean(
-    visual.bubbleKey && !menuOpen && (!autoQuiet || visual.mood === 'sus' || visual.aiBusy)
+  const hasAwayChatBubble = Boolean(
+    visual.actionRoute && (visual.aiBusy || visual.mood === 'celebrate' || visual.mood === 'error')
   );
+  const showBubble = Boolean(
+    visual.bubbleKey &&
+      !menuOpen &&
+      (visual.mood === 'sus' ||
+        (!focus.isLocked &&
+          (!autoQuiet || (!activeTimedQuiz && (visual.aiBusy || hasAwayChatBubble)))))
+  );
+  const triggerBubbleAction = () => {
+    if (
+      snap.reaction &&
+      ((visual.actionRoute && snap.reaction.actionRoute === visual.actionRoute) ||
+        (visual.actionEvent && snap.reaction.actionEvent === visual.actionEvent))
+    ) {
+      clearMascotReaction();
+    }
+    if (visual.actionEvent) {
+      window.dispatchEvent(new CustomEvent(visual.actionEvent, { detail: visual.actionDetail }));
+    }
+    if (visual.actionRoute) {
+      navigate(visual.actionRoute);
+    }
+  };
 
   const playAction = (
     mood: 'sitting' | 'rolling' | 'nap' | 'exhausted',
@@ -522,43 +553,13 @@ export function StarBeanPet() {
       data-roll-dir={rollDir}
     >
       {/* Compact bilingual speech/status bubble */}
-      {showBubble && visual.bubbleKey && (
-        <div
-          className={`starbean-bubble ${popAlignRight ? 'align-right' : 'align-left'} ${
-            visual.mood === 'sus' || visual.mood === 'error' ? 'tone-alert' : ''
-          }`}
-          role="status"
-          data-testid="starbean-bubble"
-        >
-          <span>{ui(visual.bubbleKey, visual.bubbleArgs)}</span>
-          {(visual.actionRoute || visual.actionEvent) && visual.actionLabelKey && (
-            <button
-              type="button"
-              className="starbean-bubble-link"
-              onClick={() => {
-                clearMascotReaction();
-                if (visual.actionEvent) {
-                  window.dispatchEvent(new CustomEvent(visual.actionEvent, { detail: visual.actionDetail }));
-                }
-                if (visual.actionRoute) {
-                  navigate(visual.actionRoute);
-                }
-              }}
-            >
-              {ui(visual.actionLabelKey)}
-            </button>
-          )}
-          {visual.actionEvent && (
-            <button
-              type="button"
-              className="starbean-bubble-close"
-              aria-label={ui('稍後再說')}
-              onClick={() => clearMascotReaction()}
-            >
-              <Icon name="x" size={12} />
-            </button>
-          )}
-        </div>
+      {showBubble && (
+        <StarBeanBubble
+          visual={visual}
+          popAlignRight={popAlignRight}
+          onAction={triggerBubbleAction}
+          onDismiss={clearMascotReaction}
+        />
       )}
 
       {/* Compact quick-action, playful actions & skin popover */}

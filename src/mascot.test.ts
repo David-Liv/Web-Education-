@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   classifyApiAiWork,
+  clearMascotReaction,
+  clearMascotReactionForRoute,
   emitMascotReaction,
   finishAiWork,
   getMascotSnapshot,
+  isSameMascotRoute,
   isWideStarBeanMood,
   markAiStreaming,
   resetMascotStoreForTests,
@@ -26,7 +29,16 @@ describe('Starbean mascot state machine', () => {
     expect(classifyApiAiWork('/quizzes/q1/answers', 'PUT')).toBeNull();
   });
 
-  it('tracks AI chat lifecycle from working (thinking -> streaming) to exhausted pancake finish', () => {
+  it('matches routes on exact path or segment boundary without ID prefix collisions', () => {
+    expect(isSameMascotRoute('/learn/c1', '/learn/c1')).toBe(true);
+    expect(isSameMascotRoute('/learn/c1/', '/learn/c1')).toBe(true);
+    expect(isSameMascotRoute('/learn/c10', '/learn/c1')).toBe(false);
+    expect(isSameMascotRoute('/learn/c2', '/learn/c1')).toBe(false);
+    expect(isSameMascotRoute('/learn', '/learn/c1')).toBe(false);
+    expect(isSameMascotRoute('/quizzes/q1', '/quizzes')).toBe(true);
+  });
+
+  it('tracks AI chat lifecycle from working (thinking -> streaming) to celebrate finish with clickable away bubble', () => {
     startAiWork('chat-1', 'chat', '/learn/c1');
     let visual = resolveMascotVisual({
       dragging: false,
@@ -34,10 +46,24 @@ describe('Starbean mascot state machine', () => {
       reaction: getMascotSnapshot().reaction,
       focusRunning: false,
       idlePhase: 'active',
+      currentPath: '/learn/c1',
     });
     expect(visual.mood).toBe('thinking');
     expect(visual.aiBusy).toBe(true);
     expect(visual.wideCanvas).toBe(true);
+    expect(visual.actionRoute).toBeUndefined();
+
+    // Navigating away makes the live generating bubble clickable back to that chat.
+    visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/overview',
+    });
+    expect(visual.mood).toBe('thinking');
+    expect(visual.actionRoute).toBe('/learn/c1');
 
     markAiStreaming('chat-1');
     visual = resolveMascotVisual({
@@ -46,9 +72,11 @@ describe('Starbean mascot state machine', () => {
       reaction: getMascotSnapshot().reaction,
       focusRunning: false,
       idlePhase: 'active',
+      currentPath: '/overview',
     });
     expect(visual.mood).toBe('streaming');
     expect(visual.wideCanvas).toBe(true);
+    expect(visual.actionRoute).toBe('/learn/c1');
 
     finishAiWork('chat-1', 'done', { route: '/learn/c1', currentPath: '/overview' });
     visual = resolveMascotVisual({
@@ -57,10 +85,106 @@ describe('Starbean mascot state machine', () => {
       reaction: getMascotSnapshot().reaction,
       focusRunning: false,
       idlePhase: 'active',
+      currentPath: '/overview',
     });
-    expect(visual.mood).toBe('exhausted');
-    expect(visual.wideCanvas).toBe(true);
+    expect(visual.mood).toBe('celebrate');
+    expect(visual.wideCanvas).toBe(false);
+    expect(visual.bubbleKey).toBe('生成完成！點我回到對話');
     expect(visual.actionRoute).toBe('/learn/c1');
+    expect(visual.actionLabelKey).toBeUndefined();
+
+    // Arriving at a different chat whose ID starts with c1 must NOT clear the reaction.
+    clearMascotReactionForRoute('/learn/c10');
+    expect(getMascotSnapshot().reaction?.actionRoute).toBe('/learn/c1');
+
+    // Arriving back at /learn/c1 clears the return prompt automatically.
+    clearMascotReactionForRoute('/learn/c1');
+    expect(getMascotSnapshot().reaction).toBeNull();
+  });
+
+  it('uses consistent non-clickable celebrate bubble when finishing inside the same chat', () => {
+    startAiWork('chat-same', 'chat', '/learn/c1');
+    finishAiWork('chat-same', 'done', { route: '/learn/c1', currentPath: '/learn/c1' });
+    const visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/learn/c1',
+    });
+    expect(visual.mood).toBe('celebrate');
+    expect(visual.bubbleKey).toBe('生成完成！');
+    expect(visual.actionRoute).toBeUndefined();
+  });
+
+  it('handles concurrent chats: targets latest started away chat and surfaces freshly finished away chat', () => {
+    startAiWork('chat-a', 'chat', '/learn/cA');
+    startAiWork('chat-b', 'chat', '/learn/cB');
+
+    // On /overview, bubble jumps to latest started chat (cB).
+    let visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/overview',
+    });
+    expect(visual.mood).toBe('thinking');
+    expect(visual.actionRoute).toBe('/learn/cB');
+
+    // Inside cB, Starbean reflects cB without a jump-away route.
+    visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/learn/cB',
+    });
+    expect(visual.mood).toBe('thinking');
+    expect(visual.actionRoute).toBeUndefined();
+
+    // When cA finishes while user is in cB (and cB is still generating), cA's celebrate alert surfaces.
+    finishAiWork('chat-a', 'done', { route: '/learn/cA', currentPath: '/learn/cB' });
+    visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/learn/cB',
+    });
+    expect(visual.mood).toBe('celebrate');
+    expect(visual.actionRoute).toBe('/learn/cA');
+
+    // Once user clicks or clears cA's notification and jumps to cA, Starbean shows cB running in background.
+    clearMascotReaction();
+    visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/learn/cA',
+    });
+    expect(visual.mood).toBe('thinking');
+    expect(visual.actionRoute).toBe('/learn/cB');
+
+    // Starting a newer chat C supersedes an older away completion reaction.
+    finishAiWork('chat-b', 'done', { route: '/learn/cB', currentPath: '/learn/cA' });
+    startAiWork('chat-c', 'chat', '/learn/cA');
+    visual = resolveMascotVisual({
+      dragging: false,
+      jobs: getMascotSnapshot().jobs,
+      reaction: getMascotSnapshot().reaction,
+      focusRunning: false,
+      idlePhase: 'active',
+      currentPath: '/learn/cA',
+    });
+    expect(visual.mood).toBe('thinking');
+    expect(visual.actionRoute).toBeUndefined();
   });
 
   it('respects priority: dragging > sus > AI work > transient > focus > 3-stage idle', () => {
@@ -147,17 +271,26 @@ describe('Starbean mascot state machine', () => {
     expect(isWideStarBeanMood('streaming')).toBe(true);
     expect(isWideStarBeanMood('exhausted')).toBe(true);
     expect(isWideStarBeanMood('nap')).toBe(true);
+    expect(isWideStarBeanMood('celebrate')).toBe(false);
     expect(isWideStarBeanMood('sitting')).toBe(false);
     expect(isWideStarBeanMood('rolling')).toBe(false);
     expect(isWideStarBeanMood('idle')).toBe(false);
   });
 
-  it('emits error state when an AI call fails', () => {
+  it('emits clickable error reaction when an AI chat fails in the background', () => {
     startAiWork('chat-err', 'chat', '/learn/c2');
-    finishAiWork('chat-err', 'error');
+    finishAiWork('chat-err', 'error', { route: '/learn/c2', currentPath: '/overview' });
     const snap = getMascotSnapshot();
     expect(snap.jobs).toHaveLength(0);
     expect(snap.reaction?.mood).toBe('error');
+    expect(snap.reaction?.messageKey).toBe('AI 生成失敗，點我回到對話重試');
+    expect(snap.reaction?.actionRoute).toBe('/learn/c2');
+
+    startAiWork('chat-err-local', 'chat', '/learn/c2');
+    finishAiWork('chat-err-local', 'error', { route: '/learn/c2', currentPath: '/learn/c2' });
+    const localSnap = getMascotSnapshot();
+    expect(localSnap.reaction?.mood).toBe('error');
+    expect(localSnap.reaction?.actionRoute).toBeUndefined();
   });
 
   it('updates skin and dock preferences cleanly', () => {
