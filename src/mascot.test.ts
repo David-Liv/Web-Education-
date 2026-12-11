@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import {
+  STARBEAN_SPRITE_CLIPS,
+  computeRollingPhysics,
+  resolveStarBeanSpriteClip,
+  shouldFlipStarBeanSprite,
+} from './mascot-sprites';
 import {
   classifyApiAiWork,
   clearMascotReaction,
@@ -305,5 +312,73 @@ describe('Starbean mascot state machine', () => {
     expect(next.dockedSide).toBe('right');
     expect(next.hidden).toBe(true);
     expect(getMascotSnapshot().prefs.color).toBe('emerald');
+  });
+});
+
+describe('Starbean WebP sprite sheet engine & GPU rolling physics', () => {
+  it('ships every declared WebP sprite clip in public/mascot/starbean matching pet.json', () => {
+    const manifest = JSON.parse(readFileSync('public/mascot/starbean/pet.json', 'utf8')) as {
+      clips: Record<string, { file: string; frames: number; frameWidth: number; frameHeight: number; wide: boolean }>;
+    };
+    for (const [id, clip] of Object.entries(STARBEAN_SPRITE_CLIPS)) {
+      const diskPath = `public${clip.src}`;
+      expect(existsSync(diskPath), `missing sprite asset ${diskPath}`).toBe(true);
+      const entry = manifest.clips[id];
+      expect(entry, `missing pet.json entry for ${id}`).toBeDefined();
+      expect(entry.frames).toBe(clip.frames);
+      expect(entry.frameWidth).toBe(clip.frameWidth);
+      expect(entry.frameHeight).toBe(clip.frameHeight);
+      expect(entry.wide).toBe(clip.wide);
+    }
+  });
+
+  it('maps moods to HD WebP clips and obeys compact upright fallback & native facing', () => {
+    expect(resolveStarBeanSpriteClip('thinking').id).toBe('working');
+    expect(resolveStarBeanSpriteClip('thinking', true).id).toBe('focus');
+    expect(resolveStarBeanSpriteClip('exhausted').id).toBe('exhausted');
+    expect(resolveStarBeanSpriteClip('exhausted', true).id).toBe('sitting');
+    expect(resolveStarBeanSpriteClip('nap').id).toBe('nap');
+    expect(resolveStarBeanSpriteClip('nap', true).id).toBe('sitting');
+    expect(resolveStarBeanSpriteClip('rolling').id).toBe('rolling');
+
+    // sus.webp natively points left; wide/rolling scenes stay unflipped
+    expect(shouldFlipStarBeanSprite(STARBEAN_SPRITE_CLIPS.sus, 'left')).toBe(false);
+    expect(shouldFlipStarBeanSprite(STARBEAN_SPRITE_CLIPS.sus, 'right')).toBe(true);
+    expect(shouldFlipStarBeanSprite(STARBEAN_SPRITE_CLIPS.working, 'left')).toBe(false);
+    expect(shouldFlipStarBeanSprite(STARBEAN_SPRITE_CLIPS.rolling, 'left')).toBe(false);
+    expect(shouldFlipStarBeanSprite(STARBEAN_SPRITE_CLIPS.idle, 'left')).toBe(true);
+    expect(shouldFlipStarBeanSprite(STARBEAN_SPRITE_CLIPS.idle, 'right')).toBe(false);
+  });
+
+  it('computes continuous no-slip rolling kinematics landing upright on Frame 0 at both ends', () => {
+    const start = computeRollingPhysics(0, -1, 108);
+    expect(start.offsetX).toBe(0);
+    expect(start.frameIndex).toBe(0);
+    expect(start.direction).toBe('left');
+
+    // Outbound leg moving left: monotonically advances CCW through frames 0..7 -> 0
+    const midOut = computeRollingPhysics(900, -1, 108);
+    expect(midOut.offsetX).toBeCloseTo(-54, 1);
+    expect(midOut.frameIndex).toBe(4); // 180 deg mid-somersault
+    expect(midOut.direction).toBe('left');
+    expect(midOut.bounceY).toBeLessThanOrEqual(0);
+
+    // Pause cushion at far left end: lands dead-upright on Frame 0
+    const endOut = computeRollingPhysics(1900, -1, 108);
+    expect(endOut.offsetX).toBe(-108);
+    expect(endOut.frameIndex).toBe(0);
+    expect(endOut.resting).toBe(true);
+
+    // Return leg moving right: smoothly reverses direction CW back to origin
+    const earlyReturn = computeRollingPhysics(2120 + 450, -1, 108);
+    expect(earlyReturn.direction).toBe('right');
+    expect(earlyReturn.offsetX).toBeGreaterThan(-108);
+    expect(earlyReturn.offsetX).toBeLessThan(0);
+
+    // On left half of screen (inwardSign = +1): moving right uses CW frame sequence (0 -> 7 -> 6...)
+    const rightStart = computeRollingPhysics(450, 1, 108);
+    expect(rightStart.direction).toBe('right');
+    expect(rightStart.offsetX).toBeGreaterThan(0);
+    expect([6, 7]).toContain(rightStart.frameIndex);
   });
 });

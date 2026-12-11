@@ -1,6 +1,8 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { STARBEAN_PALETTES, isWideStarBeanMood } from './mascot-events';
 import type { StarBeanAccessory, StarBeanColor, StarBeanMood } from './mascot-events';
+import { resolveStarBeanSpriteClip } from './mascot-sprites';
+import { StarBeanSprite } from './StarBeanSprite';
 
 export interface StarBeanProps {
   mood?: StarBeanMood;
@@ -18,6 +20,10 @@ export interface StarBeanProps {
   lookY?: number;
   /** Rolling spin direction when mood === 'rolling' */
   rollDirection?: 'left' | 'right';
+  /** Optional external frame index driven by physics (e.g. no-slip rolling) */
+  frameIndex?: number;
+  /** Optional ground shadow horizontal scale (0.8..1.05) */
+  shadowScale?: number;
   label?: string;
 }
 
@@ -36,9 +42,12 @@ export function StarBean({
   lookX = 0,
   lookY = 0,
   rollDirection = 'left',
+  frameIndex,
+  shadowScale = 1,
   label,
 }: StarBeanProps) {
   const clipId = useId();
+  const [spriteFailedSrc, setSpriteFailedSrc] = useState<string | null>(null);
   const palette = STARBEAN_PALETTES[color] ?? STARBEAN_PALETTES.amber;
   const isWorking =
     mood === 'thinking' ||
@@ -54,6 +63,29 @@ export function StarBean({
   const clampedLookX = Math.max(-1, Math.min(1, lookX));
   const clampedLookY = Math.max(-1, Math.min(1, lookY));
 
+  const clip = resolveStarBeanSpriteClip(mood, compact);
+  if (size > 34 && spriteFailedSrc !== clip.src) {
+    return (
+      <StarBeanSprite
+        mood={mood}
+        color={color}
+        accessory={accessory}
+        size={size}
+        className={className}
+        facing={facing}
+        animated={animated}
+        showShadow={showShadow}
+        compact={compact}
+        lookX={clampedLookX}
+        lookY={clampedLookY}
+        frameIndex={frameIndex}
+        shadowScale={shadowScale}
+        label={label}
+        onSpriteError={() => setSpriteFailedSrc(clip.src)}
+      />
+    );
+  }
+
   const classes = [
     'starbean-svg',
     `sb-mood-${mood}`,
@@ -66,15 +98,7 @@ export function StarBean({
     .filter(Boolean)
     .join(' ');
 
-  // =========================================================================
-  // WIDE SCENE POSES (viewBox 0 0 218 148):
-  //   1. working (thinking / streaming / quizGenerating / grading):
-  //      Mini laptop + Starbean lying on tummy typing + subtle kicking back legs!
-  //   2. exhausted (finish work · 累成狗了):
-  //      Mini laptop aside + Starbean spread-eagle flat pancake beside it!
-  //   3. nap (閒置 mode · 戴眼罩橫趴午睡):
-  //      Starbean curled/lying flat horizontally wearing a dark sleep mask + zZz!
-  // =========================================================================
+  // WIDE SCENE POSES (fallback SVG when compact/offline; viewBox 0 0 218 148)
   if (useWideScene) {
     const svgWidth = Math.round(size * 1.62);
     const svgHeight = Math.round(size * 1.1);

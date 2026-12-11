@@ -8,6 +8,7 @@ import { Icon } from './components';
 import { ui, useInterfaceLanguage } from './i18n';
 import { StarBean } from './StarBean';
 import { StarBeanBubble } from './MascotBubble';
+import { useStarBeanRolling } from './platform/starbean-motion';
 import {
   STARBEAN_ACCESSORIES,
   STARBEAN_PALETTES,
@@ -139,8 +140,6 @@ export function StarBeanPet() {
   const [dragging, setDragging] = useState(false);
   const [dragTilt, setDragTilt] = useState(0);
   const [idlePhase, setIdlePhase] = useState<IdlePhase>('active');
-  const [rollOffset, setRollOffset] = useState(0);
-  const [rollDir, setRollDir] = useState<'left' | 'right'>('left');
   const [gaze, setGaze] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [facing, setFacing] = useState<'right' | 'left'>('right');
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
@@ -149,6 +148,8 @@ export function StarBeanPet() {
     }
     return defaultPos();
   });
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
 
   const dragRef = useRef<{
     pointerId: number;
@@ -249,7 +250,6 @@ export function StarBeanPet() {
     const wake = () => {
       lastActivityRef.current = Date.now();
       setIdlePhase(prev => (prev === 'active' ? prev : 'active'));
-      setRollOffset(0);
     };
     const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
     for (const ev of events) window.addEventListener(ev, wake, { passive: true });
@@ -257,12 +257,10 @@ export function StarBeanPet() {
       const elapsed = Date.now() - lastActivityRef.current;
       if (elapsed >= IDLE_NAP_MS) {
         setIdlePhase('nap');
-        setRollOffset(0);
       } else if (elapsed >= IDLE_ROLL_MS) {
         setIdlePhase('rolling');
       } else if (elapsed >= IDLE_SIT_MS) {
         setIdlePhase('sitting');
-        setRollOffset(0);
       }
     }, 2500);
     return () => {
@@ -319,33 +317,12 @@ export function StarBeanPet() {
     };
   }, [visual.mood, effectiveDock]);
 
-  // Smooth inward horizontal rolling runway (滾 / 左右碌)
-  useEffect(() => {
-    if (visual.mood !== 'rolling' || dragging || autoQuiet || effectiveDock !== 'none') {
-      setRollOffset(0);
-      return;
-    }
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const onRightHalf = posRef.current.x > vw / 2;
-    const maxRun = vw <= 900 ? 34 : 64;
-    const inwardSign = onRightHalf ? -1 : 1;
-    let phase = 0;
-
-    setRollDir(inwardSign < 0 ? 'left' : 'right');
-    setRollOffset(inwardSign * maxRun);
-
-    const interval = setInterval(() => {
-      phase = (phase + 1) % 2;
-      if (phase === 0) {
-        setRollDir(inwardSign < 0 ? 'left' : 'right');
-        setRollOffset(inwardSign * maxRun);
-      } else {
-        setRollDir(inwardSign < 0 ? 'right' : 'left');
-        setRollOffset(0);
-      }
-    }, 1500);
-    return () => clearInterval(interval);
-  }, [visual.mood, dragging, autoQuiet, effectiveDock]);
+  const { rollFrame, rollDir, rollShadowScale } = useStarBeanRolling({
+    active: visual.mood === 'rolling' && !dragging && !autoQuiet && effectiveDock === 'none',
+    shellRef,
+    posRef,
+    petWidth: PET_W,
+  });
 
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -471,7 +448,7 @@ export function StarBeanPet() {
   const activeW = wideActive ? (isMobile ? 114 : PET_WIDE_W) : isMobile ? 70 : PET_W;
 
   const calcShift = calc.open && vw >= 1240 && effectiveDock === 'none' && pos.x > vw - 440 ? -326 : 0;
-  const rawLeft = pos.x + rollOffset + calcShift;
+  const rawLeft = pos.x + calcShift;
   const maxSafeLeft = Math.max(8, vw - activeW - (calc.open && vw >= 1240 ? 336 : 12));
   const displayLeft =
     effectiveDock === 'left'
@@ -533,6 +510,7 @@ export function StarBeanPet() {
 
   return (
     <div
+      ref={shellRef}
       className={`starbean-pet-shell ${dragging ? 'is-dragging' : ''} ${
         wideActive ? 'is-wide' : ''
       } ${visual.mood === 'rolling' ? 'is-rolling' : ''} ${
@@ -776,12 +754,14 @@ export function StarBeanPet() {
           mood={visual.mood}
           color={snap.prefs.color}
           accessory={activeAccessory}
-          size={autoQuiet && effectiveDock !== 'none' ? 68 : wideActive ? (isMobile ? 68 : 84) : 78}
+          size={autoQuiet && effectiveDock !== 'none' ? 68 : wideActive ? (isMobile ? 74 : 88) : 82}
           compact={effectiveDock !== 'none' || autoQuiet}
           facing={effectiveFacing}
           lookX={gaze.x}
           lookY={gaze.y}
           rollDirection={rollDir}
+          frameIndex={visual.mood === 'rolling' ? rollFrame : undefined}
+          shadowScale={visual.mood === 'rolling' ? rollShadowScale : 1}
           showShadow={effectiveDock === 'none'}
         />
       </button>

@@ -1,0 +1,98 @@
+{
+  "id": "starbean",
+  "displayName": "星豆 Starbean",
+  "version": 1,
+  "format": "webp-strips",
+  "clips": {
+    "idle": {
+      "file": "idle.webp",
+      "frames": 8,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 6,
+      "wide": false,
+      "loop": true
+    },
+    "working": {
+      "file": "working.webp",
+      "frames": 8,
+      "frameWidth": 288,
+      "frameHeight": 192,
+      "fps": 10,
+      "wide": true,
+      "loop": true
+    },
+    "rolling": {
+      "file": "rolling.webp",
+      "frames": 8,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 12,
+      "wide": false,
+      "loop": true
+    },
+    "hero_wave": {
+      "file": "hero_wave.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false
+    },
+    "celebrate": {
+      "file": "celebrate.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false
+    },
+    "focus": {
+      "file": "focus.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false
+    },
+    "sus": {
+      "file": "sus.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false
+    },
+    "sitting": {
+      "file": "sitting.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false
+    },
+    "exhausted": {
+      "file": "exhausted.webp",
+      "frames": 1,
+      "frameWidth": 288,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": true,
+      "loop": false
+    },
+    "nap": {
+      "file": "nap.webp",
+      "frames": 1,
+      "frameWidth": 288,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": true,
+      "loop": false
+    }
+  }
+}

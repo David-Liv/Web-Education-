@@ -1,6 +1,6 @@
 # HOKSE User Guide
 
-v1.10.8 · 29 November 2026 · Visual step-by-step walkthroughs at your own pace.
+v1.10.9 · 12 December 2026 · Visual step-by-step walkthroughs at your own pace.
 
 Website: [Open HOKSE](https://web-education.onrender.com) (no installation needed · bilingual interface).
 
@@ -273,6 +273,11 @@ Quick answers to everyday hiccups alongside key platform boundaries and privacy 
 
 ## 15. What's New
 <!-- guide: {"id":"changelog","group":"account","plan":"Free"} -->
+
+**v1.10.9 · HD transparent WebP sprite-sheet Starbean & smooth rolling physics · 12 December 2026**
+
+- Upgraded the Starbean companion to per-action HD transparent WebP sprite strips (8-frame idle breathe/blink, laptop typing with kicking feet, and 360° solid tumble-roll loops alongside HD wave, celebrate, focus glasses, sus glare, sitting watch, exhausted flop, and sleep-mask nap poses), pausing automatically in hidden tabs for near-zero battery use.
+- Replaced timer-based rolling with 60fps GPU-composited no-slip rolling physics to eliminate body gaps, turnaround snapping and stutter, while keeping all 4 color skins, 4 accessories, edge docking and Play-with-Starbean quick actions.
 
 **v1.10.8 · Background AI Study Room generation & clickable Starbean return bubble · 29 November 2026**
 

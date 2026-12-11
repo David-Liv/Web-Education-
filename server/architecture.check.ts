@@ -268,7 +268,7 @@ test('Harness 护栏 8（防 AI 屎山棘轮）：限制 useEffect 蔓延与 500
     countInFile: content => (content.match(/\buseEffect\s*\(/g) ?? []).length,
     baseline: {
       'App.tsx': 3,
-      'MascotPet.tsx': 10,
+      'MascotPet.tsx': 9,
       'calculator.tsx': 5,
       'components.tsx': 3,
       'focus.tsx': 14,
