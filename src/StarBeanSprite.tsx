@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
 import type { StarBeanAccessory, StarBeanColor, StarBeanMood } from './mascot-events';
-import { resolveStarBeanSpriteClip, shouldFlipStarBeanSprite } from './mascot-sprites';
+import {
+  STARBEAN_ACCESSORY_ANCHORS,
+  resolveStarBeanSpriteClip,
+  shouldFlipStarBeanSprite,
+} from './mascot-sprites';
+import type { StarBeanSpriteClip } from './mascot-sprites';
+import {
+  ensureSpriteDecoded,
+  isSpriteDecoded,
+  preloadAllStarBeanSprites,
+} from './platform/starbean-motion';
 
 const INK = '#18201C';
 
@@ -24,59 +34,82 @@ export interface StarBeanSpriteProps {
 
 function SpriteAccessoryOverlay({
   accessory,
+  clip,
   mood,
-  wide,
 }: {
   accessory: StarBeanAccessory;
+  clip: StarBeanSpriteClip;
   mood: StarBeanMood;
-  wide: boolean;
 }) {
-  if (accessory === 'none' || mood === 'rolling' || wide) return null;
-  if (accessory === 'glasses' && mood === 'focus') return null;
+  if (accessory === 'none' || mood === 'rolling' || clip.wide) return null;
+  if (accessory === 'glasses' && clip.id === 'focus') return null;
+
+  const anchor = STARBEAN_ACCESSORY_ANCHORS[clip.id];
+  if (!anchor) return null;
+
+  const { leftEyeX, rightEyeX, eyeY, lensR, templeLeftX, templeRightX, crownX, crownY, earX, earY } = anchor;
+  const bridgeLeft = leftEyeX + lensR;
+  const bridgeRight = rightEyeX - lensR;
+  const leftRimOuter = leftEyeX - lensR;
+  const rightRimOuter = rightEyeX + lensR;
 
   return (
     <svg className="sb-sprite-acc" viewBox="0 0 192 192" fill="none" aria-hidden="true">
       {accessory === 'sprout' && (
-        <g className="sb-accessory-sprout">
-          <path d="M97 36 C97 25 97 19 97 14" stroke={INK} strokeWidth="5.2" strokeLinecap="round" />
+        <g className="sb-accessory-sprout" transform={`translate(${crownX - 97}, ${crownY - 36})`}>
+          <path d="M97 36 C97 25 97 19 97 14" stroke={INK} strokeWidth="5" strokeLinecap="round" />
           <path
             d="M97 18 C87 7 74 9 74 17 C74 23 87 26 97 20 Z"
             fill="#46B978"
             stroke={INK}
-            strokeWidth="4.2"
+            strokeWidth="4"
             strokeLinejoin="round"
           />
           <path
             d="M97 17 C107 6 120 7 120 15 C120 22 107 25 97 19 Z"
             fill="#5FD08E"
             stroke={INK}
-            strokeWidth="4.2"
+            strokeWidth="4"
             strokeLinejoin="round"
           />
         </g>
       )}
       {accessory === 'book' && (
-        <g className="sb-accessory-book">
-          <path d="M74 26 L120 21 L125 34 L79 39 Z" fill="#1E6048" stroke={INK} strokeWidth="4.4" strokeLinejoin="round" />
-          <path d="M77 38 L123 33 L123 40 L78 45 Z" fill="#F7EEDB" stroke={INK} strokeWidth="3.6" strokeLinejoin="round" />
-          <path d="M110 35 L111.5 46 L106 42.5 L102 46.5 L102 35.5 Z" fill="#F5B72F" stroke={INK} strokeWidth="2.2" />
+        <g className="sb-accessory-book" transform={`translate(${crownX - 97}, ${crownY - 37})`}>
+          <path d="M74 26 L120 21 L125 34 L79 39 Z" fill="#1E6048" stroke={INK} strokeWidth="4.2" strokeLinejoin="round" />
+          <path d="M77 38 L123 33 L123 40 L78 45 Z" fill="#F7EEDB" stroke={INK} strokeWidth="3.4" strokeLinejoin="round" />
+          <path d="M110 35 L111.5 46 L106 42.5 L102 46.5 L102 35.5 Z" fill="#F5B72F" stroke={INK} strokeWidth="2.1" />
         </g>
       )}
       {accessory === 'starclip' && (
         <path
           className="sb-accessory-starclip"
+          transform={`translate(${earX - 126}, ${earY - 37})`}
           d="M126 24 L130 33 L140 34.4 L132.8 41.2 L134.5 51 L126 46.4 L117.5 51 L119.2 41.2 L112 34.4 L122 33 Z"
           fill="#F7CC45"
           stroke={INK}
-          strokeWidth="3.6"
+          strokeWidth="3.4"
           strokeLinejoin="round"
         />
       )}
       {accessory === 'glasses' && (
         <g className="sb-accessory-glasses">
-          <circle cx="94" cy="79" r="14.5" stroke={INK} strokeWidth="4.2" fill="rgba(255,255,255,0.18)" />
-          <circle cx="126" cy="79" r="14.5" stroke={INK} strokeWidth="4.2" fill="rgba(255,255,255,0.18)" />
-          <path d="M108.5 79 L111.5 79 M71 76 L79.5 78 M140.5 78 L147 76" stroke={INK} strokeWidth="3.8" strokeLinecap="round" />
+          <circle cx={leftEyeX} cy={eyeY} r={lensR} stroke={INK} strokeWidth="3.1" fill="rgba(255,255,255,0.16)" />
+          <circle cx={rightEyeX} cy={eyeY} r={lensR} stroke={INK} strokeWidth="3.1" fill="rgba(255,255,255,0.16)" />
+          {bridgeRight > bridgeLeft && (
+            <path
+              d={`M${bridgeLeft} ${eyeY - 1} Q${(bridgeLeft + bridgeRight) / 2} ${eyeY - 3.5} ${bridgeRight} ${eyeY - 1}`}
+              stroke={INK}
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+          )}
+          {templeLeftX < leftRimOuter && (
+            <path d={`M${templeLeftX} ${eyeY - 2} L${leftRimOuter} ${eyeY - 0.5}`} stroke={INK} strokeWidth="3" strokeLinecap="round" />
+          )}
+          {templeRightX > rightRimOuter && (
+            <path d={`M${rightRimOuter} ${eyeY - 0.5} L${templeRightX} ${eyeY - 2}`} stroke={INK} strokeWidth="3" strokeLinecap="round" />
+          )}
         </g>
       )}
     </svg>
@@ -100,12 +133,39 @@ export function StarBeanSprite({
   label,
   onSpriteError,
 }: StarBeanSpriteProps) {
-  const clip = resolveStarBeanSpriteClip(mood, compact);
+  const targetClip = resolveStarBeanSpriteClip(mood, compact);
+  // Double-buffered clip state: never apply targetClip's width/frames until its WebP bitmap is decoded!
+  const [displayedClip, setDisplayedClip] = useState<StarBeanSpriteClip>(targetClip);
   const [internalFrame, setInternalFrame] = useState(0);
 
+  // Sync targetClip -> displayedClip atomically after offscreen decode (0ms when preloaded)
+  useEffect(() => {
+    preloadAllStarBeanSprites();
+    if (displayedClip.src === targetClip.src) return;
+    if (isSpriteDecoded(targetClip.src)) {
+      setDisplayedClip(targetClip);
+      setInternalFrame(0);
+      return;
+    }
+    let cancelled = false;
+    void ensureSpriteDecoded(targetClip.src).then(ok => {
+      if (cancelled) return;
+      if (ok) {
+        setDisplayedClip(targetClip);
+        setInternalFrame(0);
+      } else {
+        onSpriteError();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetClip, displayedClip.src, onSpriteError]);
+
+  // Animated sprite strip ticker (auto-pauses on hidden tab or reduced motion)
   useEffect(() => {
     setInternalFrame(0);
-    if (frameIndex !== undefined || !animated || clip.frames <= 1 || clip.fps <= 0) {
+    if (frameIndex !== undefined || !animated || displayedClip.frames <= 1 || displayedClip.fps <= 0) {
       return;
     }
     if (
@@ -116,8 +176,8 @@ export function StarBeanSprite({
       return;
     }
 
-    const timeline = clip.timeline ?? Array.from({ length: clip.frames }, (_, i) => i);
-    const frameMs = 1000 / clip.fps;
+    const timeline = displayedClip.timeline ?? Array.from({ length: displayedClip.frames }, (_, i) => i);
+    const frameMs = 1000 / displayedClip.fps;
     let rafId = 0;
     let startTs = 0;
     let lastFrame = -1;
@@ -165,21 +225,21 @@ export function StarBeanSprite({
         document.removeEventListener('visibilitychange', onVis);
       }
     };
-  }, [clip, frameIndex, animated]);
+  }, [displayedClip, frameIndex, animated]);
 
   const activeFrame =
-    frameIndex !== undefined
-      ? ((frameIndex % clip.frames) + clip.frames) % clip.frames
-      : internalFrame % clip.frames;
-  const width = clip.wide ? Math.round(size * 1.56) : size;
-  const height = clip.wide ? Math.round(size * 1.04) : size;
-  const flipped = shouldFlipStarBeanSprite(clip, facing);
+    frameIndex !== undefined && displayedClip.id === 'rolling'
+      ? ((frameIndex % displayedClip.frames) + displayedClip.frames) % displayedClip.frames
+      : internalFrame % displayedClip.frames;
+  const width = displayedClip.wide ? Math.round(size * 1.56) : size;
+  const height = displayedClip.wide ? Math.round(size * 1.04) : size;
+  const flipped = shouldFlipStarBeanSprite(displayedClip, facing);
 
   const spriteClasses = [
     'starbean-sprite',
     `sb-mood-${mood}`,
-    `sb-clip-${clip.id}`,
-    clip.wide ? 'sb-wide-scene' : '',
+    `sb-clip-${displayedClip.id}`,
+    displayedClip.wide ? 'sb-wide-scene' : '',
     animated ? 'sb-animated' : '',
     color !== 'amber' ? `sb-skin-${color}` : '',
     className,
@@ -202,9 +262,9 @@ export function StarBeanSprite({
       aria-label={label}
       aria-hidden={label ? undefined : true}
       data-renderer="sprite"
-      data-clip={clip.id}
+      data-clip={displayedClip.id}
       data-frame={activeFrame}
-      data-frames={clip.frames}
+      data-frames={displayedClip.frames}
     >
       {showShadow && (
         <span
@@ -214,24 +274,29 @@ export function StarBeanSprite({
         />
       )}
       <span
-        className={`sb-sprite-stage ${flipped ? 'is-flipped' : ''}`}
+        className="sb-sprite-stage"
         style={sittingGazeTransform ? { transform: sittingGazeTransform } : undefined}
       >
-        <span className="sb-sprite-viewport">
-          <img
-            className="sb-sprite-sheet"
-            src={clip.src}
-            alt=""
-            draggable={false}
-            decoding="async"
-            style={{
-              width: `${clip.frames * 100}%`,
-              transform: `translate3d(-${(activeFrame / clip.frames) * 100}%, 0, 0)`,
-            }}
-            onError={onSpriteError}
-          />
+        <span className="sb-sprite-motion">
+          <span className={`sb-sprite-flip ${flipped ? 'is-flipped' : ''}`}>
+            <span className="sb-sprite-viewport">
+              <img
+                key={displayedClip.src}
+                className="sb-sprite-sheet"
+                src={displayedClip.src}
+                alt=""
+                draggable={false}
+                decoding="async"
+                style={{
+                  width: `${displayedClip.frames * 100}%`,
+                  transform: `translate3d(-${(activeFrame / displayedClip.frames) * 100}%, 0, 0)`,
+                }}
+                onError={onSpriteError}
+              />
+            </span>
+            <SpriteAccessoryOverlay accessory={accessory} clip={displayedClip} mood={mood} />
+          </span>
         </span>
-        <SpriteAccessoryOverlay accessory={accessory} mood={mood} wide={clip.wide} />
       </span>
     </span>
   );

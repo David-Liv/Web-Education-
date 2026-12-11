@@ -172,6 +172,98 @@ export function resolveStarBeanSpriteClip(
   }
 }
 
+export interface StarBeanAccessoryAnchor {
+  /** Left & right eye centers + lens radius + temple ends in 192x192 sprite coordinates */
+  leftEyeX: number;
+  rightEyeX: number;
+  eyeY: number;
+  lensR: number;
+  templeLeftX: number;
+  templeRightX: number;
+  /** Head crown anchor between twin ears for sprout / mini book */
+  crownX: number;
+  crownY: number;
+  /** Front-facing ear tip anchor for star hairclip */
+  earX: number;
+  earY: number;
+}
+
+/** Pixel-calibrated 192x192 overlay anchors measured directly from each WebP clip */
+export const STARBEAN_ACCESSORY_ANCHORS: Partial<Record<StarBeanSpriteClipId, StarBeanAccessoryAnchor>> = {
+  idle: {
+    leftEyeX: 103,
+    rightEyeX: 133,
+    eyeY: 80,
+    lensR: 13,
+    templeLeftX: 78,
+    templeRightX: 147,
+    crownX: 98,
+    crownY: 39,
+    earX: 123,
+    earY: 33,
+  },
+  hero_wave: {
+    leftEyeX: 90,
+    rightEyeX: 120,
+    eyeY: 77,
+    lensR: 13,
+    templeLeftX: 65,
+    templeRightX: 135,
+    crownX: 84,
+    crownY: 37,
+    earX: 109,
+    earY: 31,
+  },
+  celebrate: {
+    leftEyeX: 92,
+    rightEyeX: 122,
+    eyeY: 76,
+    lensR: 13.5,
+    templeLeftX: 67,
+    templeRightX: 137,
+    crownX: 88,
+    crownY: 35,
+    earX: 112,
+    earY: 31,
+  },
+  sitting: {
+    leftEyeX: 102,
+    rightEyeX: 129,
+    eyeY: 81,
+    lensR: 12.5,
+    templeLeftX: 77,
+    templeRightX: 143,
+    crownX: 96,
+    crownY: 39,
+    earX: 120,
+    earY: 33,
+  },
+  sus: {
+    leftEyeX: 71,
+    rightEyeX: 104,
+    eyeY: 80,
+    lensR: 13,
+    templeLeftX: 56,
+    templeRightX: 128,
+    crownX: 104,
+    crownY: 37,
+    earX: 79,
+    earY: 32,
+  },
+  focus: {
+    leftEyeX: 91,
+    rightEyeX: 121,
+    eyeY: 78,
+    lensR: 13,
+    templeLeftX: 66,
+    templeRightX: 135,
+    crownX: 84,
+    crownY: 35,
+    earX: 109,
+    earY: 29,
+  },
+};
+
 export function shouldFlipStarBeanSprite(
   clip: StarBeanSpriteClip,
   facing: 'right' | 'left'

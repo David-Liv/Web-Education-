@@ -1,6 +1,65 @@
 import { useEffect, useState } from 'react';
 import type { RefObject } from 'react';
-import { computeRollingPhysics } from '../mascot-sprites';
+import { STARBEAN_SPRITE_CLIPS, computeRollingPhysics } from '../mascot-sprites';
+
+const decodedSpriteSrcs = new Set<string>();
+const pendingDecodes = new Map<string, Promise<boolean>>();
+let preloadStarted = false;
+
+export function isSpriteDecoded(src: string): boolean {
+  return decodedSpriteSrcs.has(src);
+}
+
+/**
+ * Loads and decodes a WebP sprite image offscreen so switching between 1-frame and 8-frame
+ * clips never flashes a mismatched bitmap width/transform.
+ */
+export function ensureSpriteDecoded(src: string): Promise<boolean> {
+  if (decodedSpriteSrcs.has(src)) return Promise.resolve(true);
+  const existing = pendingDecodes.get(src);
+  if (existing) return existing;
+  if (typeof Image === 'undefined') {
+    decodedSpriteSrcs.add(src);
+    return Promise.resolve(true);
+  }
+  const promise = new Promise<boolean>(resolve => {
+    const img = new Image();
+    img.decoding = 'async';
+    const done = (ok: boolean) => {
+      pendingDecodes.delete(src);
+      if (ok) decodedSpriteSrcs.add(src);
+      resolve(ok);
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(() => done(true), () => done(true));
+      } else {
+        done(true);
+      }
+    };
+    img.onerror = () => done(false);
+    img.src = src;
+  });
+  pendingDecodes.set(src, promise);
+  return promise;
+}
+
+/** Silently pre-decodes all 10 tiny Starbean WebP clips (~267 KB total) after initial paint. */
+export function preloadAllStarBeanSprites(): void {
+  if (preloadStarted || typeof window === 'undefined') return;
+  preloadStarted = true;
+  const run = () => {
+    for (const clip of Object.values(STARBEAN_SPRITE_CLIPS)) {
+      void ensureSpriteDecoded(clip.src);
+    }
+  };
+  const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
+  if (typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(run, { timeout: 900 });
+  } else {
+    setTimeout(run, 250);
+  }
+}
 
 export interface StarBeanRollingState {
   rollFrame: number;

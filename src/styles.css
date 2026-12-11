@@ -1029,9 +1029,11 @@ body.dse-calc-open .app-main{padding-right:326px;transition:padding-right .2s ea
 
 /* Codex-style HD WebP Sprite Sheet Engine & GPU Rolling Physics */
 .starbean-sprite{position:relative;display:inline-block;flex-shrink:0;user-select:none;line-height:0}
-.sb-sprite-stage{position:relative;display:block;width:100%;height:100%;transform-origin:center bottom;transition:transform .12s ease-out;will-change:transform}
-.sb-sprite-viewport{display:block;width:100%;height:100%;overflow:hidden;transform-origin:center bottom}
-.sb-sprite-stage.is-flipped .sb-sprite-viewport,.sb-sprite-stage.is-flipped .sb-sprite-acc{transform:scaleX(-1)}
+.sb-sprite-stage,.sb-sprite-motion,.sb-sprite-flip{position:relative;display:block;width:100%;height:100%;transform-origin:center bottom}
+.sb-sprite-stage{transition:transform .12s ease-out;will-change:transform}
+.sb-sprite-motion{will-change:transform}
+.sb-sprite-flip.is-flipped{transform:scaleX(-1)}
+.sb-sprite-viewport{display:block;width:100%;height:100%;overflow:hidden}
 .sb-sprite-sheet{display:block;height:100%;max-width:none;pointer-events:none;will-change:transform;image-rendering:auto}
 .sb-sprite-acc{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .sb-sprite-shadow{position:absolute;left:50%;bottom:2%;width:64%;height:11%;border-radius:50%;background:rgba(20,42,32,.2);filter:blur(1.5px);pointer-events:none;transition:transform .12s linear}
@@ -1041,15 +1043,14 @@ body.dse-calc-open .app-main{padding-right:326px;transition:padding-right .2s ea
 .starbean-sprite.sb-skin-emerald .sb-sprite-sheet{filter:hue-rotate(106deg) saturate(.95)}
 .starbean-sprite.sb-skin-cobalt .sb-sprite-sheet{filter:hue-rotate(176deg) saturate(1.06)}
 
-/* Tasteful GPU micro-animations for single-frame HD poses */
-.starbean-sprite.sb-animated.sb-mood-celebrate .sb-sprite-stage{animation:sb-sprite-celebrate .76s cubic-bezier(.34,1.35,.64,1) infinite}
-.starbean-sprite.sb-animated.sb-mood-happy .sb-sprite-stage,.starbean-sprite.sb-animated.sb-mood-patrol .sb-sprite-stage{animation:sb-sprite-hop 1.15s ease-in-out infinite}
-.starbean-sprite.sb-animated.sb-mood-focus .sb-sprite-stage,.starbean-sprite.sb-animated.sb-mood-comfort .sb-sprite-stage{animation:sb-sprite-breathe 4.2s ease-in-out infinite}
-.starbean-sprite.sb-animated.sb-mood-sitting .sb-sprite-viewport{animation:sb-sprite-breathe 3.6s ease-in-out infinite}
-.starbean-sprite.sb-animated.sb-mood-sus .sb-sprite-stage{animation:sb-sprite-sus 1.25s ease-in-out infinite}
-.starbean-sprite.sb-animated.sb-mood-exhausted .sb-sprite-stage,.starbean-sprite.sb-animated.sb-mood-error .sb-sprite-stage{animation:sb-exhaust-sigh 2.8s ease-in-out infinite}
-.starbean-sprite.sb-animated.sb-mood-nap .sb-sprite-stage,.starbean-sprite.sb-animated.sb-mood-sleepy .sb-sprite-stage{animation:sb-nap-breathe 3.6s ease-in-out infinite}
-.starbean-sprite.sb-animated.sb-mood-dragged .sb-sprite-stage{animation:sb-dangle .24s ease-in-out infinite alternate}
+/* Tasteful GPU micro-animations on dedicated .sb-sprite-motion layer (never collides with .sb-sprite-flip or gaze stage!) */
+.starbean-sprite.sb-animated.sb-mood-celebrate .sb-sprite-motion{animation:sb-sprite-celebrate .76s cubic-bezier(.34,1.35,.64,1) infinite}
+.starbean-sprite.sb-animated.sb-mood-happy .sb-sprite-motion,.starbean-sprite.sb-animated.sb-mood-patrol .sb-sprite-motion{animation:sb-sprite-hop 1.15s ease-in-out infinite}
+.starbean-sprite.sb-animated.sb-mood-focus .sb-sprite-motion,.starbean-sprite.sb-animated.sb-mood-comfort .sb-sprite-motion,.starbean-sprite.sb-animated.sb-mood-sitting .sb-sprite-motion{animation:sb-sprite-breathe 3.8s ease-in-out infinite}
+.starbean-sprite.sb-animated.sb-mood-sus .sb-sprite-motion{animation:sb-sprite-sus 1.25s ease-in-out infinite}
+.starbean-sprite.sb-animated.sb-mood-exhausted .sb-sprite-motion,.starbean-sprite.sb-animated.sb-mood-error .sb-sprite-motion{animation:sb-exhaust-sigh 2.8s ease-in-out infinite}
+.starbean-sprite.sb-animated.sb-mood-nap .sb-sprite-motion,.starbean-sprite.sb-animated.sb-mood-sleepy .sb-sprite-motion{animation:sb-nap-breathe 3.6s ease-in-out infinite}
+.starbean-sprite.sb-animated.sb-mood-dragged .sb-sprite-motion{animation:sb-dangle .24s ease-in-out infinite alternate}
 @keyframes sb-sprite-celebrate{0%,100%{transform:translate3d(0,0,0) scale(1,1)}30%{transform:translate3d(0,-9px,0) scale(.96,1.05)}65%{transform:translate3d(0,-4px,0) scale(1.03,.97)}}
 @keyframes sb-sprite-hop{0%,100%{transform:translate3d(0,0,0) scale(1,1)}45%{transform:translate3d(0,-5px,0) scale(.98,1.03)}}
 @keyframes sb-sprite-breathe{0%,100%{transform:scale(1,1)}50%{transform:scale(1.018,.984)}}
