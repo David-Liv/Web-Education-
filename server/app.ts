@@ -1,3 +1,4 @@
+import { BoundedAttemptLimiter } from './rate-limit.ts';
 import { mutateStudentState } from './student-state.ts';
 import {practiceRoutes} from './practice-routes.ts';
 import {ForumService} from './forum.ts';
@@ -54,7 +55,7 @@ export function createPilot(options:Options={}){
   const forum=new ForumService(store);
   let forumSeeded=false;
   const ensureForum=async()=>{if(!forumSeeded){await store.ready;await forum.ensureStarterPosts();forumSeeded=true}};
-  const attempts=new Map<string,{n:number;until:number}>();
+  const attempts=new BoundedAttemptLimiter();
   const assets=new Map<string,{mtime:number;bytes:Buffer;gzip?:Buffer;etag:string}>();
   function bodyLimit(req:IncomingMessage,max=3*1024*1024):Promise<Buffer>{return new Promise((resolve,reject)=>{const chunks:Buffer[]=[];let size=0;req.on('data',c=>{size+=c.length;if(size>max){reject(Object.assign(new Error('內容超過允許大小'),{status:413}));req.pause();return}chunks.push(c)});req.on('end',()=>resolve(Buffer.concat(chunks)));req.on('error',reject)})}
   const server=createServer(async(req,res)=>{
@@ -63,6 +64,16 @@ export function createPilot(options:Options={}){
       const url=new URL(req.url??'/',`http://${req.headers.host??'localhost'}`);const path=url.pathname.replace(/^\/api\/v1/,'');const method=req.method??'GET';
       if(!url.pathname.startsWith('/api/v1/')){
         if(url.pathname==='/health'){send({ok:true});return}
+        if(method==='GET'&&url.pathname==='/health/ready'){
+          try{
+            await store.ready;
+            await store.db.prepare('SELECT 1').get();
+            send({ok:true,database:store.db.kind});
+          }catch{
+            send({ok:false,error:{code:'DATABASE_UNAVAILABLE',message:'資料庫暫時未能連線'}},503);
+          }
+          return;
+        }
         if(!options.staticDir){send({error:{code:'NOT_FOUND',message:'請從前端開啟學習工作室'}},404);return}
         if(!['GET','HEAD'].includes(method))reject('不支援的方法',405);
         const root=resolve(options.staticDir),candidate=resolve(root,'.'+decodeURIComponent(url.pathname));
@@ -129,9 +140,8 @@ export function createPilot(options:Options={}){
         const username=String(input.username??'').trim().toLowerCase(),password=String(input.password??'');
         const minimumPasswordLength=path==='/auth/setup'?10:3;
         if(password.length<minimumPasswordLength||password.length>200||(path==='/auth/setup'||!username.includes('@')?!/^[a-z0-9_.-]{2,40}$/.test(username):username.length>120))reject(`帳戶需 2–40 個英數字元；密碼至少 ${minimumPasswordLength} 字元`);
-        const ip=req.socket.remoteAddress??'unknown',key=ip+':'+username,rate=attempts.get(key);
-        if(rate&&rate.until>Date.now()&&rate.n>=12)reject('嘗試次數較多，請十分鐘後再試',429);
-        attempts.set(key,{n:rate&&rate.until>Date.now()?rate.n+1:1,until:Date.now()+600000});
+        const ip=req.socket.remoteAddress??'unknown',key=ip+':'+username;
+        if(!attempts.consume(key,12,600_000))reject('嘗試次數較多，請十分鐘後再試',429);
         let user:Identity|null;
         if(path==='/auth/setup'){
           if((await store.userCount())||options.allowSetup===false||!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(ip))reject('初始設定只可在本機且無帳戶時執行',403);
@@ -139,7 +149,7 @@ export function createPilot(options:Options={}){
         }else user=(await store.authenticate(await resolveLoginUsername(store,username),password));
         if(!user)reject('帳戶或密碼不正確',401,'UNAUTHENTICATED');
         if(input.acceptTermsVersion){await acceptUserTerms(store,user.id,String(input.acceptTermsVersion),typeof input.sharePartnerChats==='boolean'?input.sharePartnerChats:undefined)}
-        attempts.delete(key);await issueSession(user);return;
+        attempts.reset(key);await issueSession(user);return;
       }
       if(await handlePublicAuthMailRoutes(store,path,method,input,req.socket.remoteAddress??'unknown',attempts,issueSession,send))return;
       if(path==='/forum'||path.startsWith('/forum/')){await ensureForum();await handleForumRoutes(store,forum,billing,identity,path,method,input,url.searchParams,req,res,bodyLimit,send);return}

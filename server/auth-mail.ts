@@ -1,6 +1,7 @@
 import { PG_LOCKS, acquirePgKeyedLock } from './locks.ts';
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { passwordHash, passwordMatches } from './store.ts';
+import type { BoundedAttemptLimiter } from './rate-limit.ts';
 import type { Store } from './store.ts';
 import type { Identity } from '../src/pilot-types.ts';
 import { reject } from './learning.ts';
@@ -454,16 +455,8 @@ export async function resolveLoginUsername(store: Store, rawIdentifier: unknown)
   return value;
 }
 
-function checkRateLimit(
-  attempts: Map<string, { n: number; until: number }>,
-  key: string,
-  max = 12
-) {
-  const rate = attempts.get(key);
-  if (rate && rate.until > Date.now() && rate.n >= max) {
-    reject('嘗試次數較多，請十分鐘後再試', 429);
-  }
-  attempts.set(key, { n: rate && rate.until > Date.now() ? rate.n + 1 : 1, until: Date.now() + 600_000 });
+function checkRateLimit(attempts: BoundedAttemptLimiter, key: string, max = 12) {
+  if (!attempts.consume(key, max, 600_000)) reject('嘗試次數較多，請十分鐘後再試', 429);
 }
 
 async function readRegistrationIpTimestamps(store: Store, ip: string, now = Date.now()): Promise<number[]> {
@@ -501,7 +494,7 @@ export async function handlePublicAuthMailRoutes(
   method: string,
   input: any,
   ip: string,
-  attempts: Map<string, { n: number; until: number }>,
+  attempts: BoundedAttemptLimiter,
   issueSession: (user: Identity, extra?: Record<string, unknown>, status?: number) => Promise<void>,
   send: (data: unknown, status?: number) => void
 ): Promise<boolean> {
@@ -526,6 +519,7 @@ export async function handlePublicAuthMailRoutes(
     if (!/^[a-z0-9_.-]{2,40}$/.test(username) || !name || name.length > 30 || password.length < 10 || password.length > 200) {
       reject('帳戶需 2–40 個英數字元、顯示名字 1–30 字，且密碼至少 10 字元');
     }
+    const hash = await passwordHash(password);
     const { user, email } = await consumeOtpAndRun(store, 'register', input.email, input.code, async ({ email, normalized }) => {
       const config = verifyRegistrationAccess(await getAuthMailConfig(store), input.passcode);
       await checkRegistrationIpQuota(store, ip, config.mode);
@@ -535,7 +529,7 @@ export async function handlePublicAuthMailRoutes(
       if (await findUserByEmail(store, normalized)) {
         reject('此電郵已綁定現有帳戶，請直接登入', 409, 'EMAIL_TAKEN');
       }
-      const user = await store.createUser(username, password, name.slice(0, 30), 'student');
+      const user = await store.createUserWithHash(username, hash, name.slice(0, 30), 'student');
       await bindUserEmail(store, user.id, email, normalized);
       await recordRegistrationIp(store, ip);
       if (input.acceptTermsVersion) {
@@ -544,7 +538,7 @@ export async function handlePublicAuthMailRoutes(
       }
       return { user, email };
     });
-    attempts.delete(`${ip}:register:${username}`);
+    attempts.reset(`${ip}:register:${username}`);
     await issueSession(user, { email }, 201);
     return true;
   }
@@ -574,17 +568,18 @@ export async function handlePublicAuthMailRoutes(
     if (password.length < 10 || password.length > 200) {
       reject('新密碼需為 10–200 字元');
     }
+    const hash = await passwordHash(password);
     const username = await consumeOtpAndRun(store, 'reset', input.email, input.code, async ({ normalized }) => {
       const targetUser = await findUserByEmail(store, normalized);
       if (!targetUser) reject('找不到綁定此電郵的帳戶', 404, 'USER_NOT_FOUND');
       if (targetUser.role === 'developer') {
         reject('管理員帳戶不開放公開電郵重設密碼，請使用私有維護流程', 403, 'FORBIDDEN');
       }
-      await store.db.prepare('UPDATE users SET password=? WHERE id=?').run(passwordHash(password), targetUser.id);
+      await store.db.prepare('UPDATE users SET password=? WHERE id=?').run(hash, targetUser.id);
       await store.db.prepare('DELETE FROM sessions WHERE user_id=?').run(targetUser.id);
       return targetUser.username;
     });
-    attempts.delete(`${ip}:reset`);
+    attempts.reset(`${ip}:reset`);
     send({ ok: true, username });
     return true;
   }
@@ -811,7 +806,7 @@ export async function issueOtpCode(
     purpose,
     email,
     normalized,
-    codeHash: passwordHash(code),
+    codeHash: await passwordHash(code),
     sentAt: now,
     expiresAt: now + OTP_TTL_MS,
     attempts: 0,
@@ -848,7 +843,7 @@ export async function consumeOtpAndRun<T>(
       return failure('驗證碼已過期，請重新獲取', 400, 'OTP_EXPIRED');
     }
     // Return failures so the attempt count or lockout commits before rejection.
-    if (challenge.attempts >= OTP_MAX_ATTEMPTS || !passwordMatches(code, challenge.codeHash)) {
+    if (challenge.attempts >= OTP_MAX_ATTEMPTS || !await passwordMatches(code, challenge.codeHash)) {
       challenge.attempts += 1;
       if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
         await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);

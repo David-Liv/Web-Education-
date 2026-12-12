@@ -40,8 +40,25 @@ export function validatePack(pack: ContentPack): string[] {
   if(!pack.id||!Number.isInteger(pack.version)||pack.version<1||!pack.source||!pack.topicId||!pack.subjectId||!pack.title)errors.push('內容包識別、版本、標題、學科、單元與來源必須完整');
   if(!skills.size)errors.push('缺少技能藍圖');
   if(!/^[a-zA-Z0-9_-]{1,80}$/.test(pack.id)||skills.size>64||pack.questions?.length>500)errors.push('內容包 ID 或規模無效');
-  const visit=(id:string,path:Set<string>):boolean=>{if(path.has(id))return false;const s=skills.get(id);return !!s&&s.prerequisites.every(p=>visit(p,new Set([...path,id])))};
-  for(const s of skills.values()){if(!s.name||!Array.isArray(s.minutes)||s.minutes.length!==2||s.minutes.some(n=>!Number.isFinite(n)||n<=0)||s.minutes[0]>s.minutes[1])errors.push(`${s.id}：時長或名稱無效`);if(!visit(s.id,new Set()))errors.push(`${s.id}：先修缺失或循環`)}
+  const colors=new Map<string,1|2>();
+  const invalid=new Set<string>();
+  const visit=(id:string):boolean=>{
+    const skill=skills.get(id);
+    if(!skill||invalid.has(id)||colors.get(id)===1)return false;
+    if(colors.get(id)===2)return true;
+    colors.set(id,1);
+    if(!skill.prerequisites.every(visit)){
+      colors.delete(id);
+      invalid.add(id);
+      return false;
+    }
+    colors.set(id,2);
+    return true;
+  };
+  for(const s of skills.values()){
+    if(!s.name||!Array.isArray(s.minutes)||s.minutes.length!==2||s.minutes.some(n=>!Number.isFinite(n)||n<=0)||s.minutes[0]>s.minutes[1])errors.push(`${s.id}：時長或名稱無效`);
+    if(!visit(s.id))errors.push(`${s.id}：先修缺失或循環`);
+  }
   for(const s of skills.values())if(s.policy){const p={...MASTERY_POLICY,...s.policy};if(Object.entries(s.policy).some(([key,value])=>!['provisionalQuestions','stableQuestions','stableFamilies','stablePercent','delayedHours'].includes(key)||!Number.isFinite(value))||p.provisionalQuestions<1||p.stableQuestions<p.provisionalQuestions||p.stableQuestions>8||p.stableFamilies<2||p.stablePercent<50||p.stablePercent>100||p.delayedHours<24)errors.push(`${s.id}：證據規則參數無效`)}
   if(!pack.questions?.length)errors.push('缺少題目');
   for(const q of pack.questions??[]){
@@ -66,15 +83,103 @@ export function compareGradePaths(profile:Profile,programme:Programme,costs:Grad
   const conflicts=Object.entries(programme.minimum).filter(([id,min])=>profile.targetGrades[id]!==undefined&&gradePoints(profile.targetGrades[id])<gradePoints(min)).map(([id])=>id);
   if(base.score===null)return {baseline:null,conflicts,paths:[],missing:'請補充計分所需的整科成績'};
   const subjects=Object.keys(profile.targetGrades).filter(id=>gradeOrder.includes(profile.grades[id])&&gradeOrder.includes(profile.targetGrades[id])&&profile.grades[id]!=='U').slice(0,8);
-  const choices=subjects.map(id=>gradeOrder.slice(gradeOrder.indexOf(profile.grades[id]),gradeOrder.indexOf(profile.targetGrades[id])+1));
-  const paths:{grades:Record<string,Grade>;gain:number;hours:[number,number]|null;feasible:boolean|null;minimumMet:boolean;assumptions:string[]}[]=[];
-  const walk=(i:number,g:Record<string,Grade>,lo:number,hi:number,known:boolean,assumptions:string[])=>{
-    if(i===subjects.length){const score=calculateScore(g,formula).score;if(score===null)return;const minimumMet=Object.entries(programme.minimum).every(([id,min])=>g[id]!==undefined&&gradePoints(g[id])>=gradePoints(min));paths.push({grades:{...g},gain:Math.round((score-base.score!)*100)/100,hours:known?[lo,hi]:null,feasible:known?hi<=budgetHours:null,minimumMet,assumptions:[...new Set(assumptions)]});return}
-    const id=subjects[i];for(const grade of choices[i]){let low=lo,high=hi,k=known;const sources=[...assumptions];for(let n=gradeOrder.indexOf(profile.grades[id]);n<gradeOrder.indexOf(grade);n++){const c=costs.find(c=>c.subjectId===id&&c.from===gradeOrder[n]&&c.to===gradeOrder[n+1]);if(!c||!c.source||c.hours[0]<0||c.hours[1]<c.hours[0])k=false;else{low+=c.hours[0];high+=c.hours[1];sources.push(c.source)}}walk(i+1,{...g,[id]:grade},low,high,k,sources)}
+  const baseline=base.score;
+  const tooMany={baseline,conflicts,paths:[],missing:'組合過多，請縮小目標範圍'};
+  const index=new Map<string,GradeCost>();
+  const costKey=(id:string,from:Grade,to:Grade)=>`${id}:${from}:${to}`;
+  for(const cost of costs){
+    const key=costKey(cost.subjectId,cost.from,cost.to);
+    if(!index.has(key))index.set(key,cost);
+  }
+  const choices=subjects.map(id=>{
+    const start=gradeOrder.indexOf(profile.grades[id]);
+    const sources:string[]=[],steps:GradeCost[]=[];
+    let lo=0,hi=0,known=true;
+    return gradeOrder.slice(start,gradeOrder.indexOf(profile.targetGrades[id])+1).map((grade,i)=>{
+      if(i){
+        const cost=index.get(costKey(id,gradeOrder[start+i-1],grade));
+        if(!cost||!cost.source||cost.hours[0]<0||cost.hours[1]<cost.hours[0])known=false;
+        else{
+          lo+=cost.hours[0];hi+=cost.hours[1];
+          sources.push(cost.source);
+          steps.push(cost);
+        }
+      }
+      const fractional=steps.some(c=>!Number.isSafeInteger(c.hours[0])||!Number.isSafeInteger(c.hours[1]));
+      return {grade,lo,hi,known,sources:[...sources],steps:[...steps],fractional};
+    }).reverse();
+  });
+  if(choices.some(row=>!row.length))return tooMany;
+  // Upgrades never change which subjects are present. Every choice extends to a valid path.
+  const missing=choices.some(row=>!row[0].known)?'部分提分成本待估；不提供錄取概率':null;
+  const product=choices.reduce((n,row)=>n*row.length,1);
+  // The legacy limit counted leaves only. Allow all internal nodes for those inputs.
+  const visitLimit=product<=100_000?1+subjects.length*product:100_000;
+  let visits=0;
+  type Path={grades:Record<string,Grade>;gain:number;hours:[number,number]|null;feasible:boolean|null;minimumMet:boolean;assumptions:string[]};
+  const paths:Path[]=[];
+  const meets=(id:string,grade:Grade)=>programme.minimum[id]===undefined||gradePoints(grade)>=gradePoints(programme.minimum[id]);
+  const possible=Array<boolean>(subjects.length+1);
+  possible[subjects.length]=Object.keys(programme.minimum).every(id=>subjects.includes(id)||profile.grades[id]!==undefined&&meets(id,profile.grades[id]));
+  for(let i=subjects.length-1;i>=0;i--)possible[i]=possible[i+1]&&meets(subjects[i],choices[i][0].grade);
+  const rank=(minimumMet:boolean,feasible:boolean|null)=>2*Number(minimumMet)+Number(feasible===true);
+  const gainForGrades=()=>{
+    const score=calculateScore(grades,formula).score;
+    return score===null?null:Math.round((score-baseline)*100)/100;
   };
-  // Explicitly bounded enumeration; never call this a calibrated grade prediction.
-  if(choices.some(c=>!c.length)||choices.reduce((n,c)=>n*c.length,1)>100000)return {baseline:base.score,conflicts,paths:[],missing:'組合過多，請縮小目標範圍'};
-  walk(0,{...profile.grades},0,0,true,[]);
-  paths.sort((a,b)=>Number(b.minimumMet)-Number(a.minimumMet)||Number(b.feasible===true)-Number(a.feasible===true)||b.gain-a.gain||(a.hours?.[1]??Infinity)-(b.hours?.[1]??Infinity));
-  return {baseline:base.score,conflicts,paths:paths.slice(0,20),missing:paths.some(p=>!p.hours)?'部分提分成本待估；不提供錄取概率':null};
+  const monotone=Object.values(formula.weights).every(w=>w>=0)&&(formula.sixthBonus??0)>=0;
+  const grades={...profile.grades};
+  subjects.forEach((id,i)=>grades[id]=choices[i][0].grade);
+  const assumptions:string[]=[];
+  // Unassigned subjects stay at their maximum. Reverse traversal inserts ties first,
+  // restoring the original ascending enumeration order even at the cutoff.
+  function walk(depth:number,lo:number,hi:number,known:boolean,met:boolean,upperGain?:number):boolean{
+    if(++visits>visitLimit)return false;
+    const leaf=depth===subjects.length;
+    const minimumMet=met&&possible[depth],feasible=known?hi<=budgetHours:null;
+    const bestRank=rank(minimumMet,feasible),worst=paths[19];
+    const worstRank=worst?rank(worst.minimumMet,worst.feasible):-1;
+    if(bestRank<worstRank)return true;
+    if(leaf||monotone&&bestRank===worstRank){
+      const gain=upperGain??gainForGrades();
+      if(gain===null)return true;
+      if(bestRank===worstRank){
+        if(gain<worst.gain)return true;
+        if(gain===worst.gain&&(known?hi:Infinity)>(worst.hours?.[1]??Infinity))return true;
+      }
+      if(leaf){
+        const at=paths.findIndex(p=>{
+          const other=rank(p.minimumMet,p.feasible);
+          if(bestRank!==other)return bestRank>other;
+          if(gain!==p.gain)return gain>p.gain;
+          return (known?hi:Infinity)<=(p.hours?.[1]??Infinity);
+        });
+        if(paths.length===20)paths.pop();
+        paths.splice(at<0?paths.length:at,0,{
+          grades:{...grades},gain,hours:known?[lo,hi]:null,feasible,minimumMet,assumptions:[...new Set(assumptions)]
+        });
+        return true;
+      }
+      upperGain=gain;
+    }
+    const id=subjects[depth],row=choices[depth];
+    for(const choice of row){
+      grades[id]=choice.grade;
+      const length=assumptions.length;
+      assumptions.push(...choice.sources);
+      let low=lo+choice.lo,high=hi+choice.hi;
+      // Preserve left-to-right rounding at fractional budget boundaries.
+      if(known&&choice.known&&(choice.fractional||!Number.isSafeInteger(lo)||!Number.isSafeInteger(hi)||!Number.isSafeInteger(low)||!Number.isSafeInteger(high))){
+        low=lo;high=hi;
+        for(const step of choice.steps){low+=step.hours[0];high+=step.hours[1]}
+      }
+      const cachedGain=choice===row[0]?upperGain:undefined;
+      if(!walk(depth+1,low,high,known&&choice.known,met&&meets(id,choice.grade),cachedGain))return false;
+      assumptions.length=length;
+    }
+    grades[id]=row[0].grade;
+    return true;
+  }
+  if(!walk(0,0,0,true,true))return tooMany;
+  return {baseline,conflicts,paths,missing};
 }

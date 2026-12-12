@@ -79,6 +79,8 @@ Free/Plus/Pro 初始 100/2000/5000 credit（Free 另設滾動 7 天 30 credit �
 ## 記錄與時間
 
 - 本機預設 SQLite：`.data/pilot.sqlite`；設定 `DATABASE_URL` 的雲端模式使用 PostgreSQL 私有 `hokse` schema。附件二進位存於對應資料庫，雲端全站附件上限為 100 MiB；`.data/` 已加入忽略清單。
+- `NODE_ENV=production` 啟動時必須設定 `DATABASE_URL`。僅在非 Render 環境刻意使用本機持久化 SQLite 時可設 `HOKSE_ALLOW_LOCAL_SQLITE=true`。Render 一律要求 `DATABASE_URL`。
+- `GET /health` 只檢查服務存活。`GET /health/ready` 會等待初始化並執行 `SELECT 1`，成功回傳 200 和資料庫類型，連線失敗回傳 503。
 - 服務端香港日期是正式記錄時間。2028 是目標考試年；不導入演示考期。官方時間表仍待核實。
 - 初步／較穩定掌握有不同證據條件；提示、答案曝光、同題重做及待批改不作新的獨立證據。初始參數見 `src/pilot-types.ts`；內容包的 `skills[].policy` 可保存各技能經復核的門檻覆寫，變更需新內容版本及驗收。
 - 14 天計劃避開今天已過時段，保留鎖定／完成任務和總預算；不把空閒時間強行填滿未有證據支持的教學。

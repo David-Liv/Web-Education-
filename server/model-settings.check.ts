@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {createPilot} from './app.ts';
 import {units} from './studio-state.ts';
 import {Billing, initialPolicy} from './billing.ts';
-import {listModels, validateModel} from './models.ts';
+import {listModels, validateModel, computeRetryDelayMs, parseRetryAfterMs, generateMultimodal} from './models.ts';
 import type {Identity} from '../src/pilot-types.ts';
 
 test('model base URLs reject queries and fragments including empty delimiters, and allow loopback HTTP',()=>{
@@ -173,4 +173,52 @@ test('chat sends 60000 max_tokens and retries HTTP 200 empty reasoning-only resp
   assert.equal(res.status,200);assert.match(res.data,/Recovered after empty reasoning-only response/);
   assert.equal(seenMaxTokens,60000);assert.equal(calls,2);
  }finally{await app.close();await new Promise<void>((r,j)=>provider.close(e=>e?j(e):r()))}
+});
+
+test('Retry-After accepts seconds and HTTP dates, rejects invalid or expired headers, and caps waits',()=>{
+  const now=Date.UTC(2026,11,12,12);
+  assert.equal(parseRetryAfterMs(' 1.25 ',now),1250);
+  assert.equal(parseRetryAfterMs('0',now),0);
+  assert.equal(parseRetryAfterMs('30',now),15_000);
+  assert.equal(parseRetryAfterMs(new Date(now+5000).toUTCString(),now),5000);
+  assert.equal(parseRetryAfterMs(new Date(now+5000).toUTCString(),now,1234),1234);
+  for(const value of [null,'','  ','-1','1x','invalid','1e2',new Date(now-1000).toUTCString()]){
+    assert.equal(parseRetryAfterMs(value,now),null);
+  }
+});
+
+test('full jitter doubles its window, honors caps and gives Retry-After precedence',()=>{
+  for(const attempt of [0,1,3,5,10]){
+    for(const r of [0,0.123,0.5,0.999]){
+      assert.equal(computeRetryDelayMs(attempt,{random:()=>r}),Math.round(r*Math.min(8000,400*2**attempt)));
+    }
+  }
+  assert.equal(computeRetryDelayMs(2,{baseMs:50,capMs:150,random:()=>0.5}),75);
+  assert.equal(computeRetryDelayMs(0,{retryAfterMs:20000}),15000);
+  assert.equal(computeRetryDelayMs(1,{retryAfterMs:1000,capMs:200}),200);
+  assert.equal(computeRetryDelayMs(1,{localHost:true,retryAfterMs:null}),20);
+  assert.equal(computeRetryDelayMs(1,{localHost:true,retryAfterMs:0}),0);
+  assert.equal(computeRetryDelayMs(1,{localHost:true,retryAfterMs:100}),100);
+  assert.equal(computeRetryDelayMs(1,{retryAfterMs:-1,random:()=>0.5}),400);
+});
+
+test('multimodal generation recovers after 429 with Retry-After zero',async()=>{
+  let calls=0;
+  const upstream=createServer((req,res)=>{
+    req.resume();
+    if(++calls===1){
+      res.writeHead(429,{'Retry-After':'0'});
+      res.end('busy');
+    }else res.end(JSON.stringify({choices:[{message:{content:'recovered'}}]}));
+  });
+  await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+  try{
+    const address=upstream.address();
+    assert.ok(address&&typeof address!=='string');
+    const config=validateModel({baseUrl:'http://127.0.0.1:'+address.port,protocol:'openai-chat',model:'gemini-4-hydrogen',maxRetries:1},null);
+    assert.equal(await generateMultimodal(config,[{role:'user',content:'hello'}]),'recovered');
+    assert.equal(calls,2);
+  }finally{
+    await new Promise<void>(resolve=>upstream.close(()=>resolve()));
+  }
 });

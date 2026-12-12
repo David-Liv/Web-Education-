@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { resolve, join, sep } from 'node:path';
-import { Store } from './store.ts';
+import { Store, passwordHash, passwordMatches } from './store.ts';
+import { BoundedAttemptLimiter } from './rate-limit.ts';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { scryptSync } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { createPilot } from './app.ts';
 import { initialPacks } from './content.ts';
 import { packCSV, packFromCSV } from './csv.ts';
@@ -417,4 +422,82 @@ test('Google Apps Script email OTP supports passcode/open registration, Gmail ca
     assert.equal((await call('/bootstrap',manual.cookie)).status,401);
     assert.equal((await call('/auth/login','','POST',{username:'manual.student@outlook.com',password:'reset-pass-7890'})).status,200);
   }finally{await new Promise<void>(resolve=>gas.close(()=>resolve()))}
+});
+
+test('async scrypt preserves legacy hashes and rejects malformed encodings',async()=>{
+  const pending=Array.from({length:4},()=>passwordHash(password));
+  assert.ok(pending.every(value=>value instanceof Promise));
+  const hashes=await Promise.all(pending);
+  assert.equal(new Set(hashes).size,4);
+  for(const hash of hashes)assert.match(hash,/^[a-f0-9]{32}:[a-f0-9]{128}$/);
+  const salt='0123456789abcdef'.repeat(2);
+  const hex=scryptSync(password,salt,64).toString('hex');
+  assert.deepEqual(await Promise.all([...hashes,salt+':'+hex].map(hash=>passwordMatches(password,hash))),Array(5).fill(true));
+  assert.equal(await passwordMatches('other',hashes[0]),false);
+  for(const malformed of ['',salt,':'+hex,salt+':',salt+':'+hex.slice(1),salt+':'+hex+'a',salt+':'+hex+'zz',salt+':'+hex+':',salt+':z'+hex.slice(1)]){
+    assert.equal(await passwordMatches(password,malformed),false);
+  }
+});
+
+test('attempt limits refresh only on accepted attempts, reset and evict expired keys first',()=>{
+  const rates=new BoundedAttemptLimiter(2);
+  assert.ok(rates.check('a',2,100,0));
+  rates.record('a',100,0);
+  assert.ok(rates.consume('a',2,100,90));
+  assert.equal(rates.consume('a',2,100,189),false);
+  assert.ok(rates.consume('a',2,100,190));
+  rates.reset('a');
+  assert.equal(rates.size,0);
+  rates.record('live',100,200);
+  rates.record('short',5,201);
+  rates.record('new',100,206);
+  assert.equal(rates.check('live',1,100,206),false);
+  assert.ok(rates.check('short',1,5,206));
+  rates.record('next',100,207);
+  assert.ok(rates.check('live',1,100,207));
+  for(let i=0;i<100;i++){
+    assert.ok(rates.consume(String(i),1,100,208));
+    assert.equal(rates.size,2);
+  }
+});
+
+test('liveness stays fast and readiness queries the active database without leaking errors',async()=>{
+  const live=await fetch(base+'/health');
+  assert.equal(live.status,200);
+  assert.deepEqual(await live.json(),{ok:true});
+  const ready=await fetch(base+'/health/ready');
+  assert.equal(ready.status,200);
+  assert.deepEqual(await ready.json(),{ok:true,database:app.store.db.kind});
+  const isolated=createPilot({database:':memory:'});
+  const url='http://127.0.0.1:'+await isolated.listen(0);
+  try{
+    await isolated.store.close();
+    const failed=await fetch(url+'/health/ready');
+    assert.equal(failed.status,503);
+    assert.deepEqual(await failed.json(),{ok:false,error:{code:'DATABASE_UNAVAILABLE',message:'資料庫暫時未能連線'}});
+    assert.deepEqual(await (await fetch(url+'/health')).json(),{ok:true});
+  }finally{
+    await new Promise<void>(resolve=>isolated.server.close(()=>resolve()));
+  }
+});
+
+test('production requires DATABASE_URL except explicit non-Render SQLite',async()=>{
+  const main=fileURLToPath(new URL('./main.ts',import.meta.url));
+  for(const [allow,render,starts] of [['','','no'],['true','true','no'],['true','','yes']]){
+    const env={...process.env,NODE_ENV:'production',DATABASE_URL:'',HOKSE_ALLOW_LOCAL_SQLITE:allow,RENDER:render,HOKSE_DATABASE:':memory:',HOST:'127.0.0.1',PORT:'0'};
+    const child=spawn(process.execPath,[main],{env,windowsHide:true,timeout:15_000});
+    let errors='',output='';
+    child.stderr.on('data',chunk=>errors+=chunk);
+    child.stdout.on('data',chunk=>{
+      output+=chunk;
+      if(output.includes('HOKSE API:'))child.kill();
+    });
+    const [code]=await once(child,'close');
+    if(starts==='yes')assert.match(output,/HOKSE API: .*sqlite/,errors);
+    else{
+      assert.equal(code,1,errors);
+      assert.match(errors,/DATABASE_URL/);
+      assert.equal(output,'');
+    }
+  }
 });

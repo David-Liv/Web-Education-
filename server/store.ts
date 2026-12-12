@@ -1,7 +1,8 @@
 import { PG_LOCKS, acquirePgAdvisoryLock } from './locks.ts';
 import { SqliteDatabase, PostgresDatabase } from './database.ts';
 import type { Database as StorageDatabase } from './database.ts';
-import { randomBytes, scryptSync, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
+import { promisify } from 'node:util';
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Database, Quiz } from '../src/types.ts';
@@ -31,8 +32,18 @@ export interface StudentState extends Omit<Database,'quizzes'|'evidence'|'studio
 }
 export interface ModelConfig { id:string; name:string; baseUrl:string; secret:string; model:string; protocol:'openai-chat'|'openai-responses'; enabled:boolean; maxRetries?:number; tested?:{at:string;model:string;ok:boolean}; models?:string[] }
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
-export function passwordHash(password:string){const salt=randomBytes(16).toString('hex');return `${salt}:${scryptSync(password,salt,64).toString('hex')}`}
-export function passwordMatches(password:string,hash:string){const [salt,value]=hash.split(':');const a=scryptSync(password,salt,64),b=Buffer.from(value,'hex');return a.length===b.length&&timingSafeEqual(a,b)}
+const deriveKey = promisify(scrypt);
+export async function passwordHash(password:string):Promise<string>{
+  const salt=randomBytes(16).toString('hex');
+  const key=await deriveKey(password,salt,64) as Buffer;
+  return `${salt}:${key.toString('hex')}`;
+}
+export async function passwordMatches(password:string,hash:string):Promise<boolean>{
+  if(typeof hash!=='string'||!/^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(hash))return false;
+  const [salt,value]=hash.split(':');
+  const key=await deriveKey(password,salt,64) as Buffer;
+  return timingSafeEqual(key,Buffer.from(value,'hex'));
+}
 export function newState(name:string):StudentState{return {version:2,revision:0,profile:{name,year:2028,teachingLanguage:'zh-HK',subjects:['chi','eng','maths','chem','csd'],mathModule:'none',chemistryElectives:[],grades:{},targetGrades:{},gradeSource:'尚未提供整科成績',primaryProgramme:null,backupProgrammes:[],dailyMinutes:[30,30,30,30,30,60,60],availability:['18:00','18:00','18:00','18:00','18:00','10:00','10:00'],reviewPercent:20,date:hkToday(),demo:false},events:[],evidence:[],reviews:[],reviewSessions:[],tasks:[],weeks:[],chats:[],quizzes:[],wrong:[],notes:[],bookmarks:[],resourceClicks:{},attachments:[],notificationsRead:false,assists:[],errors:[],cycles:[],appliedPreviews:[]}}
 export class Store {
   db:StorageDatabase;key:Buffer;ready:Promise<void>;
@@ -117,10 +128,23 @@ export class Store {
   contentTransaction<T>(fn:()=>T|Promise<T>):Promise<T>{return this.transaction(async()=>{await acquirePgAdvisoryLock(this.db, PG_LOCKS.CONTENT_PACKS);return fn()})}
   async userCount(){return Number((await this.db.prepare('SELECT count(*) as n FROM users').get())!.n)}
   async createUser(username:string,password:string,name:string,role:Role,firstUserOnly=false):Promise<Identity>{
-    const id=crypto.randomUUID();const hash=passwordHash(password);
-    return this.transaction(async()=>{if(firstUserOnly)await acquirePgAdvisoryLock(this.db, PG_LOCKS.FIRST_USER);if(firstUserOnly&&await this.userCount()!==0)throw new Error('已有帳戶，拒絕重新初始化或覆寫管理員。');await this.db.prepare('INSERT INTO users VALUES(?,?,?,?,?)').run(id,username.toLowerCase(),name,role,hash);await this.db.prepare('INSERT INTO students VALUES(?,?,?)').run(id,0,JSON.stringify(newState(name)));return {id,username:username.toLowerCase(),name,role}});
+    return this.createUserWithHash(username,await passwordHash(password),name,role,firstUserOnly);
   }
-  async authenticate(username:string,password:string):Promise<Identity|null>{const row=await this.db.prepare('SELECT * FROM users WHERE username=?').get(username.toLowerCase());if(!row||!passwordMatches(password,row.password))return null;return {id:row.id,username:row.username,name:row.name,role:row.role}}
+  async createUserWithHash(username:string,hash:string,name:string,role:Role,firstUserOnly=false):Promise<Identity>{
+    const id=crypto.randomUUID();
+    return this.transaction(async()=>{
+      if(firstUserOnly)await acquirePgAdvisoryLock(this.db, PG_LOCKS.FIRST_USER);
+      if(firstUserOnly&&await this.userCount()!==0)throw new Error('已有帳戶，拒絕重新初始化或覆寫管理員。');
+      await this.db.prepare('INSERT INTO users VALUES(?,?,?,?,?)').run(id,username.toLowerCase(),name,role,hash);
+      await this.db.prepare('INSERT INTO students VALUES(?,?,?)').run(id,0,JSON.stringify(newState(name)));
+      return {id,username:username.toLowerCase(),name,role};
+    });
+  }
+  async authenticate(username:string,password:string):Promise<Identity|null>{
+    const row=await this.db.prepare('SELECT * FROM users WHERE username=?').get(username.toLowerCase());
+    if(!row||!await passwordMatches(password,row.password))return null;
+    return {id:row.id,username:row.username,name:row.name,role:row.role};
+  }
   async session(user:Identity){const token=randomBytes(32).toString('hex');await this.db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());await this.db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),user.id,Date.now()+7*86400000);return token}
   async identity(token:string):Promise<Identity|null>{const row=await this.db.prepare('SELECT u.id,u.username,u.name,u.role FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires>?').get(digest(token),Date.now());return row as Identity??null}
   async logout(token:string){await this.db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token))}

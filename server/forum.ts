@@ -1,3 +1,4 @@
+import { BoundedSlidingWindowLimiter } from './rate-limit.ts';
 import { PG_LOCKS, acquirePgAdvisoryLock, acquirePgKeyedLock } from './locks.ts';
 import { createHash } from 'node:crypto';
 import type { Store } from './store.ts';
@@ -83,8 +84,8 @@ export function detectImageMime(bytes: Buffer): 'image/jpeg' | 'image/png' | 'im
 
 export class ForumService {
   private store: Store;
-  private postRate = new Map<string, number[]>();
-  private commentRate = new Map<string, number[]>();
+  private postRate = new BoundedSlidingWindowLimiter();
+  private commentRate = new BoundedSlidingWindowLimiter();
 
   constructor(store: Store) {
     this.store = store;
@@ -170,12 +171,8 @@ export class ForumService {
     return `同學 ${tag}`;
   }
 
-  private checkRate(bucket: Map<string, number[]>, userId: string, limit: number, windowMs: number, label: string) {
-    const now = Date.now();
-    const recent = (bucket.get(userId) ?? []).filter(t => now - t < windowMs);
-    if (recent.length >= limit) fail(`${label}太頻密，請稍等片刻再試`, 429, 'RATE_LIMITED');
-    recent.push(now);
-    bucket.set(userId, recent);
+  private checkRate(bucket: BoundedSlidingWindowLimiter, userId: string, limit: number, windowMs: number, label: string) {
+    if (!bucket.consume(userId, limit, windowMs)) fail(`${label}太頻密，請稍等片刻再試`, 429, 'RATE_LIMITED');
   }
 
   async getProfile(user: Identity): Promise<ForumProfileView> {

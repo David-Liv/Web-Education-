@@ -1,4 +1,5 @@
 import { ForumService, forumPermissions } from './forum.ts';
+import { BoundedSlidingWindowLimiter } from './rate-limit.ts';
 import type { ForumModerationItem } from '../src/forum-types.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -467,5 +468,24 @@ test('concurrent anonymous replies and toggles keep numbering and totals consist
     assert.equal(Number(row?.upvote_count), 0);
   } finally {
     await f.close();
+  }
+});
+
+test('sliding window drops timestamps individually and evicts expired keys before active keys',()=>{
+  const rates=new BoundedSlidingWindowLimiter(2);
+  assert.ok(rates.consume('a',2,100,0));
+  assert.ok(rates.consume('a',2,100,50));
+  assert.equal(rates.consume('a',2,100,99),false);
+  assert.ok(rates.consume('a',2,100,100));
+  assert.equal(rates.consume('a',2,100,149),false);
+  assert.ok(rates.consume('a',2,100,150));
+  assert.ok(rates.consume('short',1,5,151));
+  assert.ok(rates.consume('b',1,100,156));
+  assert.equal(rates.consume('a',2,100,157),false);
+  assert.ok(rates.consume('c',1,100,158));
+  assert.ok(rates.consume('a',2,100,159));
+  for(let i=0;i<100;i++){
+    assert.ok(rates.consume(String(i),1,100,160));
+    assert.equal(rates.size,2);
   }
 });

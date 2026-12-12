@@ -9,7 +9,8 @@ import {quadraticItems,checkMath,mathValue,assessmentMath} from './quadratic-pra
 import {practiceState,registerQuestion,registerChatQuestions,putAttempt,assistQuestion,resolveQuestion,answerIntent,queueReview,learningView,markReferencedAssistance} from './practice-state.ts';
 import {studySkills,planningPacks} from './studio-state.ts';
 import {planStudent} from './planner.ts';
-import {addDays} from '../src/domain.ts';
+import {addDays,hasConflict,minutesTime,timeMinutes,dailyCapacity} from '../src/domain.ts';
+import type {Task} from '../src/types.ts';
 import {generateAssessment,validateQuiz,QUIZ_CONTRACT} from './quiz-contract.ts';
 import {units} from './studio-state.ts';
 import {lessonVisual} from './lesson-pdf.ts';
@@ -108,4 +109,48 @@ test('chat question reads preserve student revision and plan previews, hydrating
   }
   const applied = await call('/plans/apply', 'POST', { previewId: preview.previewId });
   assert.equal(applied.status, 200, await applied.text());
+});
+
+test('14-day interval jumps match five-minute stepping across overlaps, odd offsets and midnight',()=>{
+  const data=newState('Student');
+  const date='2026-12-14';
+  data.profile.date=date;
+  data.profile.subjects=['maths'];
+  data.profile.dailyMinutes=[42,62,20,12,34,12,12];
+  data.profile.availability=['18:00','18:00','23:40','23:48','18:00','18:00','18:00'];
+  function lock(day:number,start:string,minutes:number,extra:Partial<Task>={}){
+    data.tasks.push({id:String(data.tasks.length),date:addDays(date,day),start,minutes,subjectId:'other',title:'locked',reason:'fixture',kind:'study',locked:true,status:'pending',...extra});
+  }
+  for(const offset of [0,7]){
+    lock(offset,'18:03',30);
+    lock(offset+1,'18:23',15);
+    lock(offset+1,'18:02',20);
+    lock(offset+1,'18:17',15);
+    lock(offset+2,'23:46',8);
+    lock(offset+3,'23:48',30,{kind:'exam'});
+    lock(offset+4,'18:13',10,{status:'done',locked:false});
+    lock(offset+5,'18:00',40,{schedule:'floating'});
+    lock(offset+6,'',30);
+  }
+  const saved=structuredClone(data.tasks);
+  const packs=Array.from({length:30},(_,i)=>({...planningPacks([])[0],id:'p'+i,topicId:'t'+i,subjectId:'maths'}));
+  const expected:[string,string][]=[];
+  for(let d=0;d<14;d++){
+    const day=addDays(date,d);
+    const used=data.tasks.filter(t=>t.date===day&&t.start&&t.kind!=='exam'&&t.schedule!=='floating').reduce((sum,t)=>sum+t.minutes,0);
+    let cursor=timeMinutes(data.profile.availability[d%7]);
+    for(let left=dailyCapacity(data.profile,day)-used;left>=12;left-=12){
+      while(cursor+12<=1440&&hasConflict({date:day,start:minutesTime(cursor),minutes:12},data.tasks))cursor+=5;
+      if(cursor+12>1440)break;
+      expected.push([day,minutesTime(cursor)]);
+      cursor+=12;
+    }
+  }
+  const result=planStudent(data,packs,undefined,new Date(date+'T01:00:00Z'));
+  assert.deepEqual(result.tasks.map(t=>[t.date,t.start]),expected);
+  assert.deepEqual(expected.slice(0,5).map(pair=>pair[1]),['18:35','18:40','23:48','18:00','18:27']);
+  assert.equal(expected.length,14);
+  assert.equal(expected.at(-1)?.[0],addDays(date,13));
+  assert.equal(result.unscheduled.length,16);
+  assert.deepEqual(data.tasks,saved);
 });

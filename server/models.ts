@@ -103,6 +103,35 @@ function isRetryableFailure(error:unknown,httpStatus:number|null):boolean{
   if(httpStatus!==null)return httpStatus===408||httpStatus===429||httpStatus>=500;
   return true;
 }
+export function parseRetryAfterMs(header:string|null,now=Date.now(),maxMs=15_000):number|null{
+  const value=header?.trim();
+  if(!value)return null;
+  let ms:number;
+  if(/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value)){
+    ms=Number(value)*1000;
+  }else{
+    // Limit Date.parse to the three HTTP date forms. It also accepts signed numbers.
+    const standard=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/i.test(value);
+    const rfc850=/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Za-z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT$/i.test(value);
+    const asctime=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/i.test(value);
+    if(!standard&&!rfc850&&!asctime)return null;
+    const date=new Date(asctime?value+' GMT':value);
+    ms=date.getTime()-now;
+    if(!Number.isFinite(ms)||ms<0)return null;
+    if(standard&&date.toUTCString().slice(5).toLowerCase()!==value.slice(5).toLowerCase())return null;
+  }
+  return Math.max(0,Math.min(maxMs,Math.round(ms)));
+}
+
+export function computeRetryDelayMs(attempt:number,options:{
+  localHost?:boolean;retryAfterMs?:number|null;baseMs?:number;capMs?:number;random?:()=>number;
+}={}):number{
+  const {localHost,retryAfterMs,baseMs=400,capMs,random=Math.random}=options;
+  if(retryAfterMs!=null&&Number.isFinite(retryAfterMs)&&retryAfterMs>=0)return Math.min(capMs??15_000,retryAfterMs);
+  if(localHost)return 20;
+  return Math.round(random()*Math.min(capMs??8_000,baseMs*2**attempt));
+}
+
 async function waitBackoff(ms:number,signal?:AbortSignal){
   if(ms<=0||signal?.aborted)return;
   await new Promise<void>((resolve,rejectWait)=>{
@@ -165,10 +194,12 @@ export async function generateMultimodal(config:ModelConfig,messages:MultimodalM
   for(let attempt=0;attempt<=maxRetries;attempt++){
     const start=Date.now();
     let httpStatus:number|null=null,raw='',content='',usage:unknown;
+    let retryAfterMs:number|null=null;
     try{
       const attemptSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(PROVIDER_TIMEOUT_MS)]):AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
       const response=await fetch(config.baseUrl+'/'+(config.protocol==='openai-chat'?'chat/completions':'responses'),{method:'POST',headers:{'Content-Type':'application/json',...(config.secret?{Authorization:`Bearer ${config.secret}`}:{})},body:JSON.stringify(payload),redirect:'error',signal:attemptSignal});
       httpStatus=response.status;
+      retryAfterMs=parseRetryAfterMs(response.headers.get('retry-after'));
       raw=await readBoundedText(response,MAX_RESPONSE_BYTES);
       if(!response.ok)reject(response.status===401||response.status===403?`API 認證失敗（HTTP ${response.status}，模型：${config.model}）；請檢查密鑰與模型權限`:response.status===429?'提供方限額或速率限制，稍後可再試':`模型服務回傳 HTTP ${response.status}`,502,response.status===401||response.status===403?'PROVIDER_AUTH_ERROR':'PROVIDER_ERROR');
       let parsed:unknown;try{parsed=JSON.parse(raw)}catch{reject('模型服務未返回有效 JSON',502,'PROTOCOL_ERROR')}
@@ -182,7 +213,7 @@ export async function generateMultimodal(config:ModelConfig,messages:MultimodalM
       const error=e as Error&{code?:string};
       await recordProvider({stage:review?'review':'generation',model:config.model,channel,endpoint,at:new Date(start).toISOString(),status:'error',httpStatus,durationMs:Date.now()-start,request,tokens:normalizeTokens(usage),error:{type:signal?.aborted?'CANCELLED':httpStatus&&httpStatus>=400?'UPSTREAM_ERROR':'PROTOCOL_OR_NETWORK_ERROR',code:httpStatus?`HTTP_${httpStatus}`:error.code??error.name,message:(raw||error.message).slice(0,2000)},truncated:raw.length>30000},raw||error.message,config.secret);
       if(attempt>=maxRetries||signal?.aborted||!isRetryableFailure(e,httpStatus))throw e;
-      await waitBackoff(localHost?20:400*(attempt+1),signal);
+      await waitBackoff(computeRetryDelayMs(attempt,{localHost,retryAfterMs}),signal);
     }
   }
   throw new Error('MODEL_RETRY_EXHAUSTED');
