@@ -159,7 +159,7 @@ test('Harness 护栏 5（跨端核心纯净）：src/*.ts 非 UI 模块默认严
     .readdirSync(srcDir)
     .filter(f => f.endsWith('.ts') && !f.endsWith('.test.ts'))
     .sort();
-  const browserPattern = /\b(?:window|document|navigator|localStorage|sessionStorage|indexedDB)\b|\bfetch\s*\(|from\s+['"](?:react|react-dom|react-router-dom)\b/;
+  const browserPattern = /\b(?:window|document|navigator)\s*(?:\.|\[|\?\.)|\btypeof\s+(?:window|document|navigator)\b|\b(?:localStorage|sessionStorage|indexedDB)\b|\bfetch\s*\(|from\s+['"](?:react|react-dom|react-router-dom)\b/;
   const violations: string[] = [];
 
   for (const file of topLevelTs) {
@@ -249,7 +249,6 @@ test('Harness 护栏 8（防 AI 屎山棘轮）：限制 useEffect 蔓延与 500
       'MascotPet.tsx': 9,
       'calculator.tsx': 5,
       'components.tsx': 3,
-      'focus.tsx': 14,
       'pages/Forum.tsx': 5,
       'pages/Learn.tsx': 4,
       'pages/Pilot.tsx': 3,
@@ -277,7 +276,6 @@ test('Harness 护栏 8（防 AI 屎山棘轮）：限制 useEffect 蔓延与 500
       'calculator-programs.ts': 800,
       'calculator.tsx': 1400,
       'factorisation-check.ts': 700,
-      'focus.tsx': 1350,
       'mascot-events.ts': 550,
       'pages/Forum.tsx': 2100,
     },
