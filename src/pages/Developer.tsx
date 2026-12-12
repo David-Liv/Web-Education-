@@ -18,17 +18,22 @@ export function DeveloperPage() {
     const [packs, setPacks] = useState<ContentPack[]>([]), [users, setUsers] = useState<Identity[]>([]), [error, setError] = useState(''), [selected, setSelected] = useState(''), [index, setIndex] = useState(0), [method, setMethod] = useState(''), [confirmed, setConfirmed] = useState(false), [busy, setBusy] = useState(false);
     const [account, setAccount] = useState({ username: '', name: '', password: '', role: 'student' }), [importText, setImportText] = useState(''), [csv, setCsv] = useState(false), [validation, setValidation] = useState<any>(null), [pending, setPending] = useState<any[]>([]);
     const developer = db.pilot?.identity.role === 'developer', allowed = developer || db.pilot?.identity.role === 'reviewer';
-    const load = async () => { setError(''); try {
-        setPacks(await api('/admin/content'));
-        if (developer)
-            setUsers(await api('/admin/users'));
-        setPending(await api('/admin/grading'));
-    }
-    catch (e) {
-        setError((e as Error).message);
-    } };
-    useEffect(() => { if (allowed)
-        void load(); }, [allowed]);
+    const load = async (signal?: AbortSignal) => {
+        setError('');
+        try {
+            if (tab === 'content') setPacks(await api('/admin/content', 'GET', undefined, signal));
+            else if (tab === 'users' && developer) setUsers(await api('/admin/users', 'GET', undefined, signal));
+            else if (tab === 'grading') setPending(await api('/admin/grading', 'GET', undefined, signal));
+        } catch (e) {
+            if (!signal?.aborted) setError((e as Error).message);
+        }
+    };
+    useEffect(() => {
+        if (!allowed) return;
+        const controller = new AbortController();
+        void load(controller.signal);
+        return () => controller.abort();
+    }, [allowed, developer, tab]);
     if (!allowed)
         return <section className="card pilot-card"><h2>{ui("此頁供內容復核者與開發者使用")}</h2><Link className="btn primary" to="/pilot">{ui("返回學習流程")}</Link></section>;
     const pack = packs.find(p => `${p.id}@${p.version}` === selected) ?? packs[0], q = pack?.questions[index] ?? pack?.questions[0];

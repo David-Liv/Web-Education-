@@ -167,12 +167,16 @@ export class Billing {
   constructor(store: Store, now = () => new Date()) { this.store = store; this.now = now; }
   async policy(): Promise<BillingPolicy> { const row = await this.store.db.prepare("SELECT body FROM settings WHERE id='billing-policy'").get(); return migrateModelPolicy(row ? JSON.parse(row.body) : initialPolicy()); }
   private async audit(actor: string, action: string, before: unknown, after: unknown) { await this.store.db.prepare('INSERT INTO billing_audit VALUES(?,?,?,?)').run(crypto.randomUUID(), actor, this.now().toISOString(), JSON.stringify({ action, before, after })); }
-  private async account(userId: string): Promise<BillingAccount> {
-    const now = this.now(), stamp = now.toISOString(), cycleEnd = new Date(now.getTime() + CYCLE_MS).toISOString();
-    const initial: BillingAccount = { plan: 'Free', period: stamp, cycleStart: stamp, cycleEnd, carryover: 0, renewal: true, pendingPlan: null, model: '', models: purposeModels(''), updatedAt: stamp };
-    await this.store.db.prepare('INSERT INTO billing_accounts VALUES(?,?) ON CONFLICT DO NOTHING').run(userId, JSON.stringify(initial));
-    const row = await this.store.db.prepare('SELECT body FROM billing_accounts WHERE user_id=?' + (this.store.db.kind === 'postgres' ? ' FOR UPDATE' : '')).get(userId);
-    const account: BillingAccount = JSON.parse(row!.body);
+  private newAccount(now: Date): BillingAccount {
+    const stamp = now.toISOString();
+    return {
+      plan: 'Free', period: stamp, cycleStart: stamp, cycleEnd: new Date(now.getTime() + CYCLE_MS).toISOString(),
+      carryover: 0, renewal: true, pendingPlan: null, model: '', models: purposeModels(''), updatedAt: stamp,
+    };
+  }
+
+  private refreshCycle(account: BillingAccount, now: Date) {
+    const stamp = now.toISOString(), cycleEnd = new Date(now.getTime() + CYCLE_MS).toISOString();
     let dirty = false;
     // Migrate legacy calendar-month accounts seamlessly without losing current-month spend.
     if (!account.cycleStart || !account.cycleEnd) {
@@ -201,8 +205,63 @@ export class Billing {
       account.updatedAt = stamp;
       dirty = true;
     }
-    if (dirty) await this.saveAccount(userId, account);
+    return dirty;
+  }
+
+  private resolveModels(account: BillingAccount, policy: BillingPolicy) {
+    // Migrate the previous shared selection to all three purposes once.
+    const selected = account.models ?? purposeModels(account.model);
+    account.models = Object.fromEntries(modelPurposes.map(k => {
+      const m = selected[k] ?? '', mapped = permitted(policy, account.plan, m) ? m : counterpart(m);
+      return [k, permitted(policy, account.plan, mapped) ? mapped : planDefault(policy, account.plan, k)];
+    })) as Record<ModelPurpose, string>;
+    account.model = account.models.chat; // Legacy read-only alias for older clients.
+  }
+
+  private balance(account: BillingAccount, policy: BillingPolicy, ops: Operation[], now: Date) {
+    let spent = 0, held = 0;
+    for (const op of ops) {
+      if (op.period !== account.period || op.platform) continue;
+      if (op.status === 'charged') spent += op.cost;
+      if (op.status === 'held' && isReservationActive(op, now.getTime())) held += op.cost;
+    }
+    const carryover = Math.max(0, account.carryover ?? 0);
+    const cap = policy.plans[account.plan].credits + carryover;
+    return { spent, held, available: Math.max(0, cap - spent - held), carryover, cap };
+  }
+
+  private async account(userId: string): Promise<BillingAccount> {
+    const now = this.now(), initial = this.newAccount(now);
+    await this.store.db.prepare('INSERT INTO billing_accounts VALUES(?,?) ON CONFLICT DO NOTHING').run(userId, JSON.stringify(initial));
+    const row = await this.store.db.prepare('SELECT body FROM billing_accounts WHERE user_id=?' + (this.store.db.kind === 'postgres' ? ' FOR UPDATE' : '')).get(userId);
+    const account: BillingAccount = JSON.parse(row!.body);
+    if (this.refreshCycle(account, now)) await this.saveAccount(userId, account);
     return account;
+  }
+
+  async adminAccountSummaries() {
+    const { db } = this.store;
+    const [users, rows, operations, policy] = await Promise.all([
+      db.prepare('SELECT id, name, username, role FROM users ORDER BY username').all(),
+      db.prepare('SELECT user_id, body FROM billing_accounts').all(),
+      db.prepare("SELECT user_id, body FROM credit_operations WHERE status <> 'released' ORDER BY created_at DESC").all(),
+      this.policy(),
+    ]);
+    const now = this.now();
+    const accounts = new Map(rows.map(row => [row.user_id, JSON.parse(row.body) as BillingAccount]));
+    const byUser = new Map<string, Operation[]>();
+    for (const row of operations) {
+      const ops = byUser.get(row.user_id) ?? [];
+      ops.push(JSON.parse(row.body));
+      byUser.set(row.user_id, ops);
+    }
+    return users.map(user => {
+      const account = accounts.get(user.id) ?? this.newAccount(now);
+      this.refreshCycle(account, now);
+      this.resolveModels(account, policy);
+      const { spent, held, available } = this.balance(account, policy, byUser.get(user.id) ?? [], now);
+      return { ...user, ...account, spent, held, available };
+    });
   }
   private async saveAccount(id: string, account: BillingAccount) { await this.store.db.prepare('UPDATE billing_accounts SET body=? WHERE user_id=?').run(JSON.stringify(account), id); }
   private async operations(userId: string, period?: string): Promise<Operation[]> { const rows = await this.store.db.prepare('SELECT body FROM credit_operations WHERE user_id=?' + (period ? ' AND period=?' : '') + ' ORDER BY created_at DESC').all(...(period ? [userId, period] : [userId])); return rows.map(r => JSON.parse(r.body)); }
@@ -234,19 +293,10 @@ export class Billing {
     return this.store.transaction(async () => {
       const account = await this.account(userId); await this.recover(userId); const policy = await this.policy(); const rule = policy.plans[account.plan];
       const before = JSON.stringify(account);
-      // Migrate the previous shared selection to all three purposes once.
-      const selected = account.models ?? purposeModels(account.model);
-      account.models = Object.fromEntries(modelPurposes.map(k => {
-        const m = selected[k] ?? '', mapped = permitted(policy, account.plan, m) ? m : counterpart(m);
-        return [k, permitted(policy, account.plan, mapped) ? mapped : planDefault(policy, account.plan, k)];
-      })) as Record<ModelPurpose, string>;
-      account.model = account.models.chat; // Legacy read-only alias for older clients.
+      this.resolveModels(account, policy);
       if (JSON.stringify(account) !== before) await this.saveAccount(userId, account);
       const ops = await this.operations(userId, account.period);
-      const spent = ops.filter(o => o.status === 'charged' && !o.platform).reduce((s, o) => s + o.cost, 0);
-      const held = ops.filter(o => o.status === 'held' && !o.platform).reduce((s, o) => s + o.cost, 0);
-      const carryover = Math.max(0, account.carryover ?? 0);
-      const cap = rule.credits + carryover;
+      const { spent, held, available, carryover, cap } = this.balance(account, policy, ops, this.now());
       const weeklyCap = typeof rule.weeklyCredits === 'number' && rule.weeklyCredits >= 0 ? rule.weeklyCredits : null;
       const weekCutoff = this.now().getTime() - WEEK_MS;
       const weekOps = ops.filter(o => !o.platform && Date.parse(o.createdAt) >= weekCutoff);
@@ -260,7 +310,7 @@ export class Billing {
         policy,
         spent,
         held,
-        available: Math.max(0, cap - spent - held),
+        available,
         cap,
         baseCap: rule.credits,
         carryover,

@@ -4,7 +4,7 @@ import type { Store, StudentState } from './store.ts';
 import type { Identity } from '../src/pilot-types.ts';
 import type { Chat } from '../src/types.ts';
 import { reject } from './learning.ts';
-import { getUserBoundEmail } from './auth-mail.ts';
+import { listUserBoundEmails } from './auth-mail.ts';
 import {
   ALL_TUTOR_MODULES,
   CURRENT_TERMS_VERSION,
@@ -473,10 +473,13 @@ export async function getPlaybookVersion(store: Store, id: string, version: numb
 }
 
 export async function listPlaybooks(store: Store, filter?: { partnerTutorId?: string; topicId?: string; status?: PlaybookStatus }): Promise<TeachingPlaybookVersion[]> {
-  const rows = (await store.db.prepare('SELECT body FROM teaching_playbooks ORDER BY id, version DESC').all()) as BodyRow[];
-  return rows
-    .map(r => JSON.parse(r.body) as TeachingPlaybookVersion)
-    .filter(pb => (!filter?.partnerTutorId || pb.partnerTutorId === filter.partnerTutorId) && (!filter?.topicId || pb.topicId === filter.topicId) && (!filter?.status || pb.status === filter.status));
+  const conditions: string[] = [], params: string[] = [];
+  if (filter?.partnerTutorId) { conditions.push('partner_tutor_id=?'); params.push(filter.partnerTutorId); }
+  if (filter?.topicId) { conditions.push('topic_id=?'); params.push(filter.topicId); }
+  if (filter?.status) { conditions.push('status=?'); params.push(filter.status); }
+  const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
+  const rows = await store.db.prepare('SELECT body FROM teaching_playbooks' + where + ' ORDER BY id, version DESC').all(...params);
+  return rows.map(r => JSON.parse(r.body) as TeachingPlaybookVersion);
 }
 
 export async function createPlaybookDraft(store: Store, input: PlaybookDraftInput | null | undefined): Promise<TeachingPlaybookVersion> {
@@ -811,37 +814,50 @@ export async function getPlaybookAnalytics(store: Store, playbookId: string): Pr
   if (!latestRow) reject('找不到教學方法包', 404);
   const pb = JSON.parse(latestRow.body) as TeachingPlaybookVersion;
 
-  const eventRows = (await store.db.prepare('SELECT kind, body FROM playbook_events WHERE playbook_id=?').all(playbookId)) as (BodyRow & { kind: PlaybookEventKind })[];
-  let chatStarts = 0;
-  let chatTurns = 0;
-  let helpfulCount = 0;
-  let notHelpfulCount = 0;
-  let linkClicks = 0;
-  for (const row of eventRows) {
-    if (row.kind === 'chat_start') chatStarts++;
-    else if (row.kind === 'chat_turn') chatTurns++;
-    else if (row.kind === 'helpful') helpfulCount++;
-    else if (row.kind === 'not_helpful') notHelpfulCount++;
-    else if (row.kind === 'link_click') linkClicks++;
-  }
-
-  // Compute aggregate topic adoption & multi-turn chat counts across student records without exposing any student identity.
-  const studentRows = (await store.db.prepare('SELECT body FROM students').all()) as BodyRow[];
-  let topicTotalChatStarts = 0;
-  let playbookChatsSeen = 0;
-  let multiTurnChats = 0;
-  for (const row of studentRows) {
+  const stats = await collectAnalytics(store, [playbookId]);
+  const students = await store.db.prepare('SELECT body FROM students').all();
+  for (const row of students) {
     const state = JSON.parse(row.body) as StudentState;
-    for (const chat of state.chats ?? []) {
-      if (chat.topicId === pb.topicId) topicTotalChatStarts++;
-      if (chat.tutor?.kind === 'partner' && chat.tutor.id === playbookId) {
-        playbookChatsSeen++;
-        const userTurns = chat.messages.filter(m => m.role === 'user').length;
-        if (userTurns >= 2) multiTurnChats++;
-      }
-    }
+    for (const chat of state.chats ?? []) stats.observe(chat);
   }
+  return stats.summary(pb);
+}
 
+// Share the chat traversal with review sampling, independent of transcript opt-in.
+async function collectAnalytics(store: Store, ids: string[]) {
+  const topics = new Map<string, number>();
+  const byId = new Map(ids.map(id => [id, { events: new Map<PlaybookEventKind, number>(), chats: 0, multiTurn: 0 }]));
+  if (ids.length) {
+    const events = await store.db.prepare(
+      'SELECT playbook_id, kind, COUNT(*) AS total FROM playbook_events WHERE playbook_id IN (' +
+      ids.map(() => '?').join(',') + ') GROUP BY playbook_id, kind'
+    ).all(...ids);
+    for (const row of events) byId.get(row.playbook_id)!.events.set(row.kind, Number(row.total));
+  }
+  function observe(chat: StudentState['chats'][number]) {
+    topics.set(chat.topicId, (topics.get(chat.topicId) ?? 0) + 1);
+    if (chat.tutor?.kind !== 'partner') return;
+    const stats = byId.get(chat.tutor.id);
+    if (!stats) return;
+    stats.chats++;
+    if (chat.messages.filter(m => m.role === 'user').length >= 2) stats.multiTurn++;
+  }
+  function summary(pb: TeachingPlaybookVersion) {
+    const stats = byId.get(pb.id)!;
+    return analyticsView(pb, stats.events, topics.get(pb.topicId) ?? 0, stats.chats, stats.multiTurn);
+  }
+  return { observe, summary };
+}
+
+function analyticsView(
+  pb: TeachingPlaybookVersion, events: Map<PlaybookEventKind, number>,
+  topicTotalChatStarts: number, playbookChatsSeen: number, multiTurnChats: number
+): PlaybookAnalyticsView {
+  const chatStarts = events.get('chat_start') ?? 0;
+  const chatTurns = events.get('chat_turn') ?? 0;
+  const helpfulCount = events.get('helpful') ?? 0;
+  const notHelpfulCount = events.get('not_helpful') ?? 0;
+  const linkClicks = events.get('link_click') ?? 0;
   const effectiveStarts = Math.max(chatStarts, playbookChatsSeen);
   const adoptionShare = topicTotalChatStarts > 0 ? Number((effectiveStarts / topicTotalChatStarts).toFixed(4)) : null;
   const multiTurnRate = playbookChatsSeen > 0 ? Number((multiTurnChats / playbookChatsSeen).toFixed(4)) : null;
@@ -910,7 +926,8 @@ export async function exportPartnerReviewPack(
   const uniquePlaybookIds = [...new Set(playbooks.map(p => p.id))].filter(id => !input.playbookId || id === input.playbookId);
   if (input.playbookId && !uniquePlaybookIds.length) reject('此教學方法包不屬於指定合作導師', 404);
 
-  const analytics = await Promise.all(uniquePlaybookIds.map(id => getPlaybookAnalytics(store, id)));
+  const stats = await collectAnalytics(store, uniquePlaybookIds);
+  const emails = await listUserBoundEmails(store);
 
   const userRows = (await store.db.prepare('SELECT id, username, name FROM users').all()) as Pick<Identity, 'id' | 'username' | 'name'>[];
   const userMap = new Map(userRows.map(u => [u.id, { username: String(u.username), name: String(u.name) }]));
@@ -923,10 +940,11 @@ export async function exportPartnerReviewPack(
     const userId = String(row.user_id);
     const state = JSON.parse(row.body) as StudentState;
     const userInfo = userMap.get(userId);
-    const boundEmail = await getUserBoundEmail(store, userId);
+    const boundEmail = emails[userId];
     const identityTokens = [state.profile.name, userInfo?.name ?? '', userInfo?.username ?? '', boundEmail ?? ''].filter(Boolean);
 
     for (const chat of state.chats ?? []) {
+      stats.observe(chat);
       if (chat.tutor?.kind !== 'partner' || chat.tutor.partnerTutorId !== partner.id) continue;
       if (input.playbookId && chat.tutor.id !== input.playbookId) continue;
 
@@ -964,6 +982,10 @@ export async function exportPartnerReviewPack(
       });
     }
   }
+  // listPlaybooks orders versions newest first for each id.
+  const latest = new Map<string, TeachingPlaybookVersion>();
+  for (const pb of playbooks) if (!latest.has(pb.id)) latest.set(pb.id, pb);
+  const analytics = uniquePlaybookIds.map(id => stats.summary(latest.get(id)!));
 
   // Shuffle sample ordering so even export sequence cannot correlate consecutive chats of one user.
   for (let i = samples.length - 1; i > 0; i--) {

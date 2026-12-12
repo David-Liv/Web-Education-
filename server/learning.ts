@@ -58,10 +58,14 @@ export function createQuiz(data:StudentState,packs:ContentPack[],input:any,now=n
   quiz.blueprints=packs.filter(p=>chosen.some(q=>q.topicId===p.topicId)).map(p=>structuredClone({id:p.id,version:p.version,topicId:p.topicId,skills:p.skills}));
   data.quizzes.push(quiz);return quiz;
 }
-export function saveAnswers(data:StudentState,quiz:PrivateQuiz,answers:any,now=new Date()){
+export function saveAnswers(data:StudentState,quiz:PrivateQuiz,answers:any,now=new Date(),saveVersion?: number){
   if(quiz.submittedAt)reject('測驗已提交',409);
   if(quiz.kind==='timed'&&now.getTime()>Date.parse(quiz.startedAt)+quiz.durationMinutes*60000)reject('限時已到，請提交已保存的答案',409,'TIME_EXPIRED');
   if(!answers||typeof answers!=='object'||Array.isArray(answers))reject('答案格式無效');
+  if (typeof saveVersion === 'number' && Number.isSafeInteger(saveVersion) && saveVersion >= 0) {
+    if (saveVersion < (quiz.answerVersion ?? 0)) reject('已有更新的作答草稿，已保留較新內容', 409, 'STALE_DRAFT');
+    quiz.answerVersion = saveVersion;
+  }
   for(const [id,raw] of Object.entries(answers)){
     if(!quiz.questionIds.includes(id))reject('答案不屬於這份測驗');
     const a=raw as Answer;if(typeof a?.value!=='string'||a.value.length>20000||a.steps!==undefined&&(typeof a.steps!=='string'||a.steps.length>12000))reject('答案過長或格式無效');

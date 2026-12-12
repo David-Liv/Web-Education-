@@ -40,7 +40,31 @@ test('pasted question assistance affects its snapshot, not the whole open unit',
 test('stability needs three independent questions, two families and at least 24 hours',()=>{const d=newState('Student');for(let i=0;i<3;i++){const item=quadraticItems('quadratic-standard',1,Array(i).fill('x'))[0];item.prompt+=' '+i;const q=registerQuestion(d,item,{kind:'pack',quizId:'q'+i,ordinal:1,version:1}),a=putAttempt(d,q,'request'+i,item.answer);a.at=new Date(Date.now()-(i===0?25:0)*3600000).toISOString();}assert.match(studySkills(d).find(s=>s.id==='quadratic-standard')!.label,/較穩定/);d.studio!.attempts[2].at=d.studio!.attempts[0].at;assert.doesNotMatch(studySkills(d).find(s=>s.id==='quadratic-standard')!.label,/較穩定/);});
 test('same-day review merges, and zero capacity remains unscheduled without changing protected tasks',()=>{const d=newState('Student');queueReview(d,'quadratic-factor','one');queueReview(d,'quadratic-factor','two');assert.equal(d.practice!.reviews.length,1);assert.equal(d.practice!.reviews[0].sourceIds.length,2);d.profile.dailyMinutes=Array(7).fill(0);const p=planStudent(d,planningPacks([]));assert.equal(p.tasks.length,0);assert.ok(p.unscheduled.some(t=>t.skillId==='quadratic-factor'&&t.kind==='review'));assert.equal(d.practice!.reviews[0].dueDate,addDays(d.profile.date,1));});
 test('AI retest cannot reuse a recorded question, even after bounded repairs',async()=>{const q=assessmentMath('quadratic-factor',{a:1,b:-5,c:6,root:'larger'})!,{family,mathRule,...raw}=q,unit={...units[0],skills:units[0].skills.filter(s=>s.id==='quadratic-factor')},text=JSON.stringify({contractVersion:QUIZ_CONTRACT.version,items:[raw]});assert.equal(validateQuiz(text,unit,1).issues.length,0);let n=0;await assert.rejects(generateAssessment(unit,1,async()=>{n++;return text},[q.prompt]),/三次/);assert.equal(n,3);});
-test('expired claimed appeals stay disputed and do not silently restore an old score',()=>{const d=newState('Student'),q=registerQuestion(d,quadraticItems('quadratic-standard',1)[0],{kind:'pack',ordinal:1,version:1}),a=putAttempt(d,q,'old-review',q.answer);a.disputed=true;a.appeal={status:'pending',at:new Date(Date.now()-190000).toISOString(),reason:'Interrupted review',previous:a.feedback};practiceState(d);assert.equal(a.appeal.status,'uncertain');assert.equal(a.feedback.score,null);assert.equal(a.disputed,true);assert.equal(studySkills(d).find(s=>s.id===q.skillId)!.count,0);});
+test('expired claimed appeals stay disputed, clear pending and cost no credits', async () => {
+  const before = await billing.view(student.id);
+  const original = await app.store.state(student.id), d = structuredClone(original);
+  const q = registerQuestion(d, quadraticItems('quadratic-standard', 1)[0], { kind: 'pack', ordinal: 1, version: 1 });
+  const a = putAttempt(d, q, 'old-review', q.answer);
+  a.pending = true;
+  a.disputed = true;
+  a.appeal = { status: 'pending', at: new Date(Date.now() - 190000).toISOString(), reason: 'Interrupted review', previous: a.feedback };
+  await app.store.save(student.id, d);
+  try {
+    const { studio } = await json('/bootstrap');
+    const recovered = studio.attempts.find((attempt: typeof a) => attempt.id === a.id);
+    assert.equal(recovered.appeal.status, 'uncertain');
+    assert.equal(recovered.feedback.score, null);
+    assert.equal(recovered.disputed, true);
+    assert.equal(recovered.pending, false);
+    practiceState(d);
+    assert.equal(studySkills(d).find(s => s.id === q.skillId)!.count, 0);
+    const after = await billing.view(student.id);
+    assert.equal(after.spent - before.spent, 0);
+    assert.equal(after.held - before.held, 0);
+  } finally {
+    await app.store.save(student.id, { ...original, revision: d.revision });
+  }
+});
 test('PDF branch diagrams route a common condition above the outcomes',()=>{const svg=lessonVisual({kind:'diagram',layout:'flow',title:'Roots',nodes:[{id:'d',label:'Calculate D'},{id:'two',label:'Two roots'},{id:'one',label:'One root'},{id:'none',label:'No roots'}],edges:[{from:'d',to:'two',label:'D > 0'},{from:'d',to:'one',label:'D = 0'},{from:'d',to:'none',label:'D < 0'}]});assert.match(svg,/x1="315" y1="62"/);assert.match(svg,/D &lt; 0/);assert.doesNotMatch(svg,/x1="105" y1="50" x2="525"/);});
 test('targeted pack limits, privacy, novel questions, idempotency and same-snapshot PDF export',async()=>{const requestId=crypto.randomUUID(),body={subjectId:'maths',skillId:'quadratic-standard',count:3,purpose:'assessment',source:'auto',requestId};const q=await json('/studio/quizzes','POST',body);assert.equal(q.questions.length,3);assert.equal((await json('/studio/quizzes','POST',body)).id,q.id);assert.equal((await call('/studio/quizzes','POST',{...body,count:4})).status,409);for(const item of q.questions)assert.equal('mathRule' in item,false);assert.equal((await call('/studio/quizzes/'+q.id,'GET',undefined,other)).status,404);const before=calls,credits=(await billing.view(student.id)).spent;const pdf=await call('/studio/quizzes/'+q.id+'/pdf');assert.equal(pdf.headers.get('content-type'),'application/pdf');assert.match(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString(),/%PDF/);assert.equal(calls,before);assert.equal((await billing.view(student.id)).spent,credits);const next=await json('/studio/quizzes','POST',{...body,retest:true,count:2,requestId:crypto.randomUUID()});assert.ok(next.questions.every((x:any)=>!q.questions.some((y:any)=>x.prompt===y.prompt)));assert.equal((await call('/studio/quizzes','POST',{...body,count:3,retest:true,requestId:crypto.randomUUID()})).status,422);});
 test('empty submit neither calls AI nor queues review; exact code result ignores hallucinated feedback',async()=>{const q=await json('/studio/quizzes','POST',{subjectId:'maths',skillId:'quadratic-discriminant',count:1,purpose:'assessment',source:'auto',requestId:crypto.randomUUID()}),before=calls;await json('/studio/quizzes/'+q.id+'/submit','POST',{});assert.equal(calls,before);const d=await app.store.state(student.id);assert.equal(d.practice?.reviews.some(r=>r.skillId==='quadratic-discriminant'),false);assert.equal(d.studio!.attempts.find(a=>a.quizId===q.id)!.independent,false);});

@@ -1039,64 +1039,51 @@ export class ForumService {
       if (!grouped.has(key)) grouped.set(key, []);
     }
 
+    const postIds: string[] = [], commentIds: string[] = [];
+    for (const key of grouped.keys()) {
+      const [type, id] = key.split(':');
+      (type === 'post' ? postIds : commentIds).push(id);
+    }
+    const batch = async (sql: string, ids: string[]) => ids.length
+      ? this.store.db.prepare(sql + ' IN (' + ids.map(() => '?').join(',') + ')').all(...ids)
+      : [];
+    const posts = await batch('SELECT * FROM forum_posts WHERE id', postIds);
+    const comments = await batch('SELECT * FROM forum_comments WHERE id', commentIds);
+    const postMap = new Map(posts.map(row => [String(row.id), row]));
+    const commentMap = new Map(comments.map(row => [String(row.id), row]));
+    const parentIds = [...new Set(comments.map(c => String(c.post_id)))].filter(id => !postMap.has(id));
+    const parents = await batch('SELECT id,board_id,title FROM forum_posts WHERE id', parentIds);
+    for (const parent of parents) postMap.set(String(parent.id), parent);
+
+    const authorIds = [...new Set([...posts, ...comments].filter(row => row.author_id).map(row => String(row.author_id)))];
+    const profiles = await batch('SELECT user_id,muted_until FROM forum_profiles WHERE user_id', authorIds);
+    const mutedUntil = new Map(profiles.map(row => [String(row.user_id), Number(row.muted_until)]));
     const items: ForumModerationItem[] = [];
-    for (const [key, list] of grouped.entries()) {
+    for (const [key, list] of grouped) {
       const [targetType, targetId] = key.split(':') as ['post' | 'comment', string];
-      if (targetType === 'post') {
-        const p = await this.store.db.prepare('SELECT * FROM forum_posts WHERE id=?').get(targetId);
-        if (!p || p.status === 'deleted') continue;
-        const authorProfile = p.author_id
-          ? await this.store.db.prepare('SELECT muted_until FROM forum_profiles WHERE user_id=?').get(String(p.author_id))
-          : undefined;
-        const muted = authorProfile?.muted_until && Number(authorProfile.muted_until) > Date.now() ? Number(authorProfile.muted_until) : null;
-        items.push({
-          targetType: 'post',
-          targetId,
-          postId: String(p.id),
-          boardId: String(p.board_id),
-          title: String(p.title),
-          excerpt: String(p.body).slice(0, 260),
-          status: String(p.status) as ForumModerationItem['status'],
-          isAnonymous: Number(p.is_anonymous) === 1,
-          reportCount: list.length,
-          reasons: list.map(r => ({
-            reason: String(r.reason) as ForumReportReason,
-            details: String(r.details ?? ''),
-            createdAt: String(r.created_at),
-          })),
-          authorMutedUntil: muted,
-          canMuteAuthor: forumPermissions(actor).isDeveloper && Boolean(p.author_id),
-          createdAt: String(p.created_at),
-        });
-      } else {
-        const c = await this.store.db.prepare('SELECT * FROM forum_comments WHERE id=?').get(targetId);
-        if (!c || c.status === 'deleted') continue;
-        const p = await this.store.db.prepare('SELECT id,board_id,title FROM forum_posts WHERE id=?').get(String(c.post_id));
-        if (!p) continue;
-        const authorProfile = c.author_id
-          ? await this.store.db.prepare('SELECT muted_until FROM forum_profiles WHERE user_id=?').get(String(c.author_id))
-          : undefined;
-        const muted = authorProfile?.muted_until && Number(authorProfile.muted_until) > Date.now() ? Number(authorProfile.muted_until) : null;
-        items.push({
-          targetType: 'comment',
-          targetId,
-          postId: String(p.id),
-          boardId: String(p.board_id),
-          title: String(p.title),
-          excerpt: String(c.body).slice(0, 260),
-          status: String(c.status) as ForumModerationItem['status'],
-          isAnonymous: Number(c.is_anonymous) === 1,
-          reportCount: list.length,
-          reasons: list.map(r => ({
-            reason: String(r.reason) as ForumReportReason,
-            details: String(r.details ?? ''),
-            createdAt: String(r.created_at),
-          })),
-          authorMutedUntil: muted,
-          canMuteAuthor: forumPermissions(actor).isDeveloper && Boolean(c.author_id),
-          createdAt: String(c.created_at),
-        });
-      }
+      const target = (targetType === 'post' ? postMap : commentMap).get(targetId);
+      if (!target || target.status === 'deleted') continue;
+      const post = targetType === 'post' ? target : postMap.get(String(target.post_id));
+      if (!post) continue;
+      const muted = mutedUntil.get(String(target.author_id));
+      items.push({
+        targetType, targetId,
+        postId: String(post.id),
+        boardId: String(post.board_id),
+        title: String(post.title),
+        excerpt: String(target.body).slice(0, 260),
+        status: String(target.status) as ForumModerationItem['status'],
+        isAnonymous: Number(target.is_anonymous) === 1,
+        reportCount: list.length,
+        reasons: list.map(r => ({
+          reason: String(r.reason) as ForumReportReason,
+          details: String(r.details ?? ''),
+          createdAt: String(r.created_at),
+        })),
+        authorMutedUntil: muted && muted > Date.now() ? muted : null,
+        canMuteAuthor: forumPermissions(actor).isDeveloper && Boolean(target.author_id),
+        createdAt: String(target.created_at),
+      });
     }
     return items.sort((a, b) => b.reportCount - a.reportCount || b.createdAt.localeCompare(a.createdAt));
   }

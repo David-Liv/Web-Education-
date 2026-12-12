@@ -1,3 +1,4 @@
+import { mutateStudentState } from './student-state.ts';
 import {checkMath} from './quadratic-practice.ts';
 import {practiceState,registerQuestion,putAttempt,assistQuestion,queueReview,completeSkillReview} from './practice-state.ts';
 import {quadraticSkill} from '../src/quadratic-skills.ts';
@@ -36,17 +37,16 @@ async function grade(store:Store,q:StudyQuiz,signal:AbortSignal,english=false){
 }
 export async function handleStudio(store:Store,billing:Billing,identity:Identity,path:string,method:string,input:any,send:(data:unknown,status?:number)=>void,signal:AbortSignal){
  if(!path.startsWith('/studio'))return false;
- const change=async<T>(fn:(data:StudentState)=>T|Promise<T>)=>store.transaction(async()=>{const data=await store.state(identity.id);const result=await fn(data);await store.save(identity.id,data);return result});
  const find=(data:StudentState,id:string)=>studioState(data).quizzes.find(q=>q.id===id)??reject('找不到此帳戶的學習練習',404);
  if(path==='/studio'&&method==='GET'){send(studioView(await store.state(identity.id)));return true}
  if(path==='/studio/rest'&&method==='POST'){
   await billing.requireFeature(identity,'calendar-advanced');
   if(!dateOK(input.date)||typeof input.rest!=='boolean')reject('請提供有效日期與休息選項');
-  send(await change(data=>{const dates=new Set(data.profile.restDates??[]);if(input.rest){dates.add(input.date);for(const t of data.tasks.filter(t=>t.date===input.date&&t.kind!=='exam'&&t.status==='pending'&&!t.locked)){t.schedule='floating';t.start=''}}else dates.delete(input.date);data.profile.restDates=[...dates].sort();return {restDates:data.profile.restDates,movedToChecklist:input.rest}}));return true;
+  send(await mutateStudentState(store, identity.id, data=>{const dates=new Set(data.profile.restDates??[]);if(input.rest){dates.add(input.date);for(const t of data.tasks.filter(t=>t.date===input.date&&t.kind!=='exam'&&t.status==='pending'&&!t.locked)){t.schedule='floating';t.start=''}}else dates.delete(input.date);data.profile.restDates=[...dates].sort();return {restDates:data.profile.restDates,movedToChecklist:input.rest}}));return true;
  }
  const dispute=path.match(/^\/studio\/attempts\/([^/]+)\/dispute$/);
- if(dispute&&method==='POST'){if(typeof input.reason!=='string'||!input.reason.trim()||input.reason.length>1000)reject('請簡短說明需要修正甚麼');send(await change(data=>disputeStudioAttempt(data,dispute[1],input.reason,reject)));return true}
- if(path==='/studio/resume'&&method==='POST'){const unit=units.find(u=>u.subjectId===input.subjectId)??reject('學科無效');if(input.skillId&&!unit.skills.some(s=>s.id===input.skillId))reject('知識點無效');send(await change(data=>{const s=studioState(data);s.resumedAt??={};for(const skill of unit.skills.filter(s=>!input.skillId||s.id===input.skillId))s.resumedAt[skill.id]=new Date().toISOString();recordLearning(data,unit.topicId,'換方法／前置示例','lesson',5,'/studio');return {ok:true}}));return true}
+ if(dispute&&method==='POST'){if(typeof input.reason!=='string'||!input.reason.trim()||input.reason.length>1000)reject('請簡短說明需要修正甚麼');send(await mutateStudentState(store, identity.id, data=>disputeStudioAttempt(data,dispute[1],input.reason,reject)));return true}
+ if(path==='/studio/resume'&&method==='POST'){const unit=units.find(u=>u.subjectId===input.subjectId)??reject('學科無效');if(input.skillId&&!unit.skills.some(s=>s.id===input.skillId))reject('知識點無效');send(await mutateStudentState(store, identity.id, data=>{const s=studioState(data);s.resumedAt??={};for(const skill of unit.skills.filter(s=>!input.skillId||s.id===input.skillId))s.resumedAt[skill.id]=new Date().toISOString();recordLearning(data,unit.topicId,'換方法／前置示例','lesson',5,'/studio');return {ok:true}}));return true}
  if(path==='/studio/quizzes'&&method==='POST'){
   const unit=units.find(u=>u.subjectId===input.subjectId)??reject('首期支援數學、中文、英文');
   if(!['quick','assessment'].includes(input.purpose)||!['fixed','ai','auto','hybrid'].includes(input.source)||!validId(input.requestId)||!Number.isInteger(input.count)||input.count<1||input.count>5)reject('練習用途、來源、請求ID或題數無效');
@@ -91,23 +91,23 @@ export async function handleStudio(store:Store,billing:Billing,identity:Identity
    }
    if(signal.aborted)reject('已取消生成',409);
    const quizLabel=resolvedSource==='hybrid'?'AI＋導師混合測驗':input.purpose==='assessment'?'獨立小測':'隨堂練習';
-   const result=await change(current=>{const existing=studioState(current).quizzes.find(q=>q.requestId===input.requestId);if(existing)return publicStudyQuiz(existing,studioState(current));const q:StudyQuiz={id:crypto.randomUUID(),requestId:input.requestId,title:`${unit.title} · ${quizLabel}`,subjectId:unit.subjectId,topicId:unit.topicId,purpose:input.purpose,source:resolvedSource,skillId:input.skillId,retest:!!input.retest,reviewId:input.reviewId,createdAt:new Date().toISOString(),generationAttempts:attempts,generationTrace:trace,items,hintedIds:[],answers:{},answerRevision:0};studioState(current).quizzes.unshift(q);if(unit.subjectId==='maths')items.forEach((item,index)=>registerQuestion(current,item,{kind:'pack',quizId:q.id,ordinal:index+1,version:1}));return publicStudyQuiz(q,studioState(current))});send(result,201);return true;
+   const result=await mutateStudentState(store, identity.id, current=>{const existing=studioState(current).quizzes.find(q=>q.requestId===input.requestId);if(existing)return publicStudyQuiz(existing,studioState(current));const q:StudyQuiz={id:crypto.randomUUID(),requestId:input.requestId,title:`${unit.title} · ${quizLabel}`,subjectId:unit.subjectId,topicId:unit.topicId,purpose:input.purpose,source:resolvedSource,skillId:input.skillId,retest:!!input.retest,reviewId:input.reviewId,createdAt:new Date().toISOString(),generationAttempts:attempts,generationTrace:trace,items,hintedIds:[],answers:{},answerRevision:0};studioState(current).quizzes.unshift(q);if(unit.subjectId==='maths')items.forEach((item,index)=>registerQuestion(current,item,{kind:'pack',quizId:q.id,ordinal:index+1,version:1}));return publicStudyQuiz(q,studioState(current))});send(result,201);return true;
   }finally{active.delete(identity.id)}
  }
  const match=path.match(/^\/studio\/quizzes\/([^/]+)(?:\/(answers|hint|submit))?$/);
  if(match){const [,id,action]=match;
   if(!action&&method==='GET'){const data=await store.state(identity.id);send(publicStudyQuiz(find(data,id),studioState(data)));return true}
   if(action==='answers'&&method==='PUT'){
-   send(await change(data=>{const q=find(data,id);if(q.submittedAt)reject('已提交',409);if(!input.answers||typeof input.answers!=='object'||Array.isArray(input.answers))reject('答案格式無效');for(const [itemId,raw] of Object.entries(input.answers)){const a=raw as any;if(!q.items.some(i=>i.id===itemId)||typeof a?.value!=='string'||a.value.length>20000||typeof a.steps!=='string'||a.steps.length>12000)reject('作答內容或題號無效');q.answers[itemId]={value:a.value,steps:a.steps}}q.answerRevision++;return publicStudyQuiz(q,studioState(data))}));return true;
+   send(await mutateStudentState(store, identity.id, data=>{const q=find(data,id);if(q.submittedAt)reject('已提交',409);if(!input.answers||typeof input.answers!=='object'||Array.isArray(input.answers))reject('答案格式無效');for(const [itemId,raw] of Object.entries(input.answers)){const a=raw as any;if(!q.items.some(i=>i.id===itemId)||typeof a?.value!=='string'||a.value.length>20000||typeof a.steps!=='string'||a.steps.length>12000)reject('作答內容或題號無效');q.answers[itemId]={value:a.value,steps:a.steps}}q.answerRevision++;return publicStudyQuiz(q,studioState(data))}));return true;
   }
-  if(action==='hint'&&method==='POST'){send(await change(data=>{const q=find(data,id);if(q.submittedAt)reject('已提交',409);const item=q.items.find(i=>i.id===input.itemId)??reject('題目不存在',404);if(!q.hintedIds.includes(item.id))q.hintedIds.push(item.id);assistQuestion(data,item.id,'hint');return {hint:item.hint}}));return true}
+  if(action==='hint'&&method==='POST'){send(await mutateStudentState(store, identity.id, data=>{const q=find(data,id);if(q.submittedAt)reject('已提交',409);const item=q.items.find(i=>i.id===input.itemId)??reject('題目不存在',404);if(!q.hintedIds.includes(item.id))q.hintedIds.push(item.id);assistQuestion(data,item.id,'hint');return {hint:item.hint}}));return true}
   if(action==='submit'&&method==='POST'){
    if(active.has(identity.id))reject('仍在處理，請稍候',409);active.add(identity.id);
    try{
     const data=await store.state(identity.id),snapshot=find(data,id);if(snapshot.submittedAt){send(publicStudyQuiz(snapshot,studioState(data)));return true}
     const revision=snapshot.answerRevision,feedback=await grade(store,snapshot,signal,data.profile.teachingLanguage==='en');if(signal.aborted)reject('已取消；作答仍已保存',409);
     const canWeakAlert=await billing.hasFeature(identity,'weak-spot-report');
-    send(await change(current=>{const q=find(current,id),s=studioState(current);if(q.submittedAt)return {...publicStudyQuiz(q,s),...(canWeakAlert?{weakSpotAlert:detectWeakSpotAlert(current)}:{})};if(q.answerRevision!==revision)reject('答案已改變，請重新提交',409,'STALE_STATE');
+    send(await mutateStudentState(store, identity.id, current=>{const q=find(current,id),s=studioState(current);if(q.submittedAt)return {...publicStudyQuiz(q,s),...(canWeakAlert?{weakSpotAlert:detectWeakSpotAlert(current)}:{})};if(q.answerRevision!==revision)reject('答案已改變，請重新提交',409,'STALE_STATE');
      for(const item of q.items){const a=q.answers[item.id]??{value:'',steps:''},seen=hasSeenAttemptFamily(current,item.family);
       const linked=practiceState(current).items.find(i=>i.id===item.id);
       if(linked){const record=putAttempt(current,linked,`${q.id}:${item.id}`,a.value,a.steps,feedback.get(item.id));record.feedback=feedback.get(item.id)??record.feedback;record.independent=record.independent&&q.purpose==='assessment'&&!q.hintedIds.includes(item.id);if(a.value.trim()||a.steps.trim())queueReview(current,item.skillId,item.id);assistQuestion(current,item.id,'feedback');}

@@ -419,9 +419,21 @@ test('terms consent, privacy toggle, runtime guardrails, soft archive, analytics
     assert.equal(analytics.goNoGoChecks.adoptionTargetMet, true);
 
     // 4. Strict De-Identified Export Pack
-    const expRes = await f.call(`/admin/partner-tutors/${partner.id}/export-review-pack`, 'POST', { playbookId: draft.id });
+    const db = f.app.store.db, prepare = db.prepare;
+    const queries: string[] = [];
+    db.prepare = function(sql) { queries.push(sql); return prepare.call(this, sql); };
+    let expRes: Response;
+    try {
+      expRes = await f.call(`/admin/partner-tutors/${partner.id}/export-review-pack`, 'POST', { playbookId: draft.id });
+    } finally {
+      db.prepare = prepare;
+    }
+    assert.equal(queries.filter(sql => /FROM students\b/i.test(sql)).length, 1);
+    assert.equal(queries.filter(sql => /FROM settings WHERE id LIKE/i.test(sql)).length, 1);
+    assert.ok(queries.some(sql => /FROM teaching_playbooks WHERE partner_tutor_id=\?/i.test(sql)));
     assert.equal(expRes.status, 200);
     const pack = await expRes.json();
+    assert.deepEqual(pack.analytics, [analytics]);
     assert.equal(pack.includedChatCount, 2);
     assert.equal(pack.excludedOptOutCount, 1);
     const serialized = JSON.stringify(pack.samples);

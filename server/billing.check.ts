@@ -30,6 +30,58 @@ async function fixture() {
   return { app, config, call, chat, identities, billing: new Billing(app.store), mode: (m: string) => { mode = m; calls = 0; }, calls: () => calls, seenModels: () => [...seenModels], seenBodies: () => [...seenBodies], close: async () => { await app.close(); await new Promise<void>(r => provider.close(() => r())); } };
 }
 
+test('admin account listing matches individual views with constant read-only queries', async t => {
+  const f = await fixture();
+  try {
+    const { store } = f.app, { db } = store;
+    async function list() {
+      const prepare = db.prepare, queries: string[] = [];
+      db.prepare = function(sql) { queries.push(sql); return prepare.call(this, sql); };
+      try {
+        const result = await f.call('/admin/billing/users', 'GET', undefined, 'owner');
+        assert.equal(result.status, 200);
+        assert.ok(queries.length <= 8, queries.join('\n'));
+        assert.ok(queries.every(sql => /^SELECT/i.test(sql)), queries.join('\n'));
+        return { rows: result.data, count: queries.length };
+      } finally {
+        db.prepare = prepare;
+      }
+    }
+    const small = await list();
+    const students = [];
+    for (let i = 0; i < 12; i++) {
+      students.push(await store.createUser('summary-' + i, 'fixture-password', 'Student ' + i, 'student'));
+    }
+    const [active, expired] = students;
+    const account = (await f.billing.view(active.id)).account;
+    account.carryover = 27;
+    await db.prepare('UPDATE billing_accounts SET body=? WHERE user_id=?').run(JSON.stringify(account), active.id);
+    await db.prepare('INSERT INTO billing_accounts (user_id,body) VALUES(?,?)').run(expired.id, JSON.stringify({
+      ...account, plan: 'Plus', pendingPlan: 'Free', cycleEnd: new Date(Date.now() - 60000).toISOString(),
+    }));
+    for (const [status, cost, ttl] of [['charged', 8, 0], ['held', 4, 600000], ['held', 12, -60000], ['released', 5, 0]] as const) {
+      const op = { id: crypto.randomUUID(), period: account.period, status, cost, createdAt: account.period,
+        expiresAt: new Date(Date.now() + ttl).toISOString(), platform: false };
+      await db.prepare('INSERT INTO credit_operations (id,user_id,period,status,created_at,body) VALUES(?,?,?,?,?,?)')
+        .run(op.id, active.id, op.period, status, op.createdAt, JSON.stringify(op));
+    }
+    const large = await list();
+    assert.equal(large.rows.length, small.rows.length + 12);
+    assert.equal(large.count, small.count);
+    t.diagnostic('billing HTTP queries: ' + small.rows.length + ' users = ' + small.count + ', ' + large.rows.length + ' users = ' + large.count);
+    assert.equal((await db.prepare('SELECT user_id FROM billing_accounts').all()).length, 2);
+    const users = await db.prepare('SELECT id, name, username, role FROM users ORDER BY username').all();
+    const now = new Date(large.rows.find((row: { id: string }) => row.id === expired.id).cycleStart);
+    const billing = new Billing(store, () => now);
+    for (const [index, user] of users.entries()) {
+      const { account, spent, held, available } = await billing.view(user.id);
+      assert.deepEqual(large.rows[index], { ...user, ...account, spent, held, available });
+      if (user.id === active.id) assert.deepEqual([spent, held, available], [8, 4, 115]);
+      if (user.id === expired.id) assert.deepEqual([account.plan, account.carryover], ['Free', 0]);
+    }
+  } finally { await f.close(); }
+});
+
 test('approved two-tier defaults, 100/2000/5000 quotas, weekly Free limit, and Hong Kong helpers are deterministic', () => {
   const p = initialPolicy();
   assert.deepEqual(Object.values(p.plans).map(x => x.credits), [100, 2000, 5000]);

@@ -11,7 +11,16 @@ import { hkToday, buildWeekGoals } from '../src/domain.ts';
 import type { StudioState } from './studio-state.ts';
 import { checkpointUsage } from './billing.ts';
 
-export interface PrivateQuiz extends Quiz { snapshot: ContentPack['questions']; blueprints?:Pick<ContentPack,'id'|'version'|'topicId'|'skills'>[]; contentVersions:string[]; purpose:'formal'|'practice'; manualContinue?:boolean; response?:unknown; independence?:Record<string,boolean> }
+export interface PrivateQuiz extends Quiz {
+  answerVersion?: number;
+  snapshot: ContentPack['questions'];
+  blueprints?: Pick<ContentPack, 'id' | 'version' | 'topicId' | 'skills'>[];
+  contentVersions: string[];
+  purpose: 'formal' | 'practice';
+  manualContinue?: boolean;
+  response?: unknown;
+  independence?: Record<string, boolean>;
+}
 export interface StudentState extends Omit<Database,'quizzes'|'evidence'|'studio'> {
   practice?:import('./practice-state.ts').PracticeState;
   pendingTutorTerms?:Record<string,{term:string;definition:string;recordId:string}>;

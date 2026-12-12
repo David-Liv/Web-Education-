@@ -1,5 +1,6 @@
 import { PG_LOCKS } from './locks.ts';
 import test from 'node:test';
+import ts from 'typescript';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +25,7 @@ function walkSrcImplFiles(dir = srcDir, acc: string[] = []): string[] {
 }
 
 interface RatchetOptions {
+  root?: string;
   name: string;
   files: string[];
   countInFile: (content: string, rel: string) => number;
@@ -35,6 +37,7 @@ interface RatchetOptions {
 }
 
 function assertRatchet({
+  root = srcDir,
   name,
   files,
   countInFile,
@@ -50,7 +53,8 @@ function assertRatchet({
   for (const rel of files) {
     seen.add(rel);
     if (exempt?.(rel)) continue;
-    const content = fs.readFileSync(path.join(srcDir, rel), 'utf8');
+    const display = path.relative(process.cwd(), path.join(root, rel)).replace(/\\/g, '/');
+    const content = fs.readFileSync(path.join(root, rel), 'utf8');
     const actual = countInFile(content, rel);
     const hasLegacyCap = Object.prototype.hasOwnProperty.call(baseline, rel);
     const allowed = hasLegacyCap ? baseline[rel] : defaultMax;
@@ -58,24 +62,24 @@ function assertRatchet({
     if (actual > allowed) {
       if (hasLegacyCap) {
         issues.push(
-          `[老债膨胀] src/${rel}: 当前 ${actual} > 基线 ${allowed}。\n  修复指引: ${remediation}\n  严禁调高 ${name} 中的基线数字，请将新增逻辑移入合规适配层。`
+          `[老债膨胀] ${display}: 当前 ${actual} > 基线 ${allowed}。\n  修复指引: ${remediation}\n  严禁调高 ${name} 中的基线数字，请将新增逻辑移入合规适配层。`
         );
       } else {
         issues.push(
-          `[新增越界] src/${rel}: 当前 ${actual} > 新文件上限 ${defaultMax}。\n  修复指引: ${remediation}\n  严禁将新文件塞进 ${name} 豁免表。`
+          `[新增越界] ${display}: 当前 ${actual} > 新文件上限 ${defaultMax}。\n  修复指引: ${remediation}\n  严禁将新文件塞进 ${name} 豁免表。`
         );
       }
     } else if (strictTighten && hasLegacyCap && actual < allowed) {
       const nextHint = actual <= defaultMax ? `删除 '${rel}' 条目` : `将 '${rel}' 调低为 ${actual}`;
       issues.push(
-        `[棘轮可收紧] src/${rel} 已从基线 ${allowed} 降到 ${actual}！请在 server/architecture.check.ts 的 ${name} 中${nextHint}，永久锁住还债成果。`
+        `[棘轮可收紧] ${display} 已从基线 ${allowed} 降到 ${actual}！请在 server/architecture.check.ts 的 ${name} 中${nextHint}，永久锁住还债成果。`
       );
     }
   }
 
   for (const rel of Object.keys(baseline)) {
     if (!seen.has(rel)) {
-      issues.push(`[棘轮可清理] ${name} 中的 src/${rel} 已不存在，请移除该旧基线条目。`);
+      issues.push(`[棘轮可清理] ${name} 中的 ${path.relative(process.cwd(), path.join(root, rel))} 已不存在，请移除该旧基线条目。`);
     }
   }
 
@@ -341,4 +345,191 @@ test('Harness 护栏 11（首屏轻量化与目录解耦护栏）', () => {
     remediation:
       '静态导入 data/catalog 或 data/programmes 会把 435 条 JUPAS 课程记录（1.37 MB）打进入口包。请导入轻量的 src/data/subjects.ts，或从 useApp() 读取运行时 catalog。',
   });
+});
+
+const implementationFiles = () => [
+  ...serverImplFiles().map(file => 'server/' + file),
+  ...walkSrcImplFiles().map(file => 'src/' + file),
+];
+
+function walkAst(node: ts.Node, visit: (node: ts.Node) => void) {
+  visit(node);
+  ts.forEachChild(node, child => walkAst(child, visit));
+}
+
+function parseSource(filePath: string, content = fs.readFileSync(filePath, 'utf8')) {
+  return ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
+}
+
+function countExplicitAny(filePath: string, content?: string) {
+  let count = 0;
+  walkAst(parseSource(filePath, content), node => {
+    if (node.kind === ts.SyntaxKind.AnyKeyword) count++;
+  });
+  return count;
+}
+
+const LEGACY_AST_ANY_RATCHET: Record<string, number> = {
+  'server/app.ts': 11,
+  'server/auth-mail.ts': 5,
+  'server/billing.ts': 3,
+  'server/chat-service.ts': 3,
+  'server/csv.ts': 3,
+  'server/database.ts': 11,
+  'server/forum-routes.ts': 1,
+  'server/forum.ts': 3,
+  'server/learning.ts': 3,
+  'server/lesson-pdf.ts': 1,
+  'server/partner-routes.ts': 1,
+  'server/playbook-compiler.ts': 4,
+  'server/playbook-routes.ts': 2,
+  'server/practice-routes.ts': 2,
+  'server/practice-state.ts': 2,
+  'server/quadratic-practice.ts': 1,
+  'server/quiz-contract.ts': 5,
+  'server/studio.ts': 8,
+  'server/tutors.ts': 1,
+  'src/api/client.ts': 1,
+  'src/pages/Billing.tsx': 2,
+  'src/pages/Calendar.tsx': 1,
+  'src/pages/Developer.tsx': 5,
+  'src/pages/Pilot.tsx': 2,
+  'src/pages/PilotQuiz.tsx': 4,
+  'src/state.tsx': 1,
+  'src/tutors.ts': 2,
+};
+
+test('Harness 护栏 12（TypeScript AST 显式 any 棘轮）', () => {
+  assertRatchet({
+    name: 'LEGACY_AST_ANY_RATCHET',
+    root: process.cwd(),
+    files: implementationFiles(),
+    defaultMax: 0,
+    strictTighten: true,
+    baseline: LEGACY_AST_ANY_RATCHET,
+    countInFile: (content, rel) => countExplicitAny(rel, content),
+    remediation: '为输入声明类型，或以 unknown 接收并在使用前缩窄类型。',
+  });
+});
+
+const LEGACY_LONG_LINE_RATCHET: Record<string, number> = {
+  'server/app.ts': 39,
+  'server/billing-routes.ts': 2,
+  'server/billing.ts': 10,
+  'server/chat-review.ts': 1,
+  'server/chat-service.ts': 19,
+  'server/cloud-data.ts': 3,
+  'server/content.ts': 9,
+  'server/csv.ts': 2,
+  'server/learning.ts': 6,
+  'server/lesson-pdf.ts': 13,
+  'server/main.ts': 1,
+  'server/models.ts': 4,
+  'server/planner.ts': 6,
+  'server/playbook-compiler.ts': 1,
+  'server/practice-routes.ts': 4,
+  'server/practice-state.ts': 6,
+  'server/quadratic-practice.ts': 6,
+  'server/quiz-contract.ts': 2,
+  'server/store.ts': 11,
+  'server/studio-state.ts': 9,
+  'server/studio.ts': 16,
+  'server/tutors.ts': 9,
+  'src/App.tsx': 8,
+  'src/ChatContent.tsx': 2,
+  'src/ChatVisual.tsx': 15,
+  'src/LearningPractice.tsx': 5,
+  'src/Sidebar.tsx': 3,
+  'src/TutorControls.tsx': 5,
+  'src/api/client.ts': 2,
+  'src/billing-types.ts': 2,
+  'src/chat-content.ts': 2,
+  'src/components.tsx': 10,
+  'src/domain.ts': 15,
+  'src/i18n-catalog.ts': 3,
+  'src/main.tsx': 1,
+  'src/media.ts': 2,
+  'src/pages/Billing.tsx': 16,
+  'src/pages/Calendar.tsx': 6,
+  'src/pages/DailyReview.tsx': 9,
+  'src/pages/Developer.tsx': 7,
+  'src/pages/GoalSettings.tsx': 6,
+  'src/pages/Learn.tsx': 10,
+  'src/pages/Library.tsx': 6,
+  'src/pages/MathsIndex.tsx': 10,
+  'src/pages/ModelService.tsx': 7,
+  'src/pages/Pilot.tsx': 11,
+  'src/pages/PilotQuiz.tsx': 7,
+  'src/pages/Quiz.tsx': 4,
+  'src/pages/Studio.tsx': 9,
+  'src/pages/StudyWidgets.tsx': 3,
+  'src/pages/Subjects.tsx': 3,
+  'src/pages/UniversityGoals.tsx': 22,
+  'src/pilot-rules.ts': 4,
+  'src/state.tsx': 6,
+  'src/studio-types.ts': 3,
+  'src/tutors.ts': 3,
+  'src/types.ts': 8,
+};
+
+function checkStudentStateOwner(file: string) {
+  const source = parseSource(path.join(serverDir, file));
+  const imported = source.statements.some(statement => {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
+        statement.moduleSpecifier.text !== './student-state.ts' || statement.importClause?.isTypeOnly) return false;
+    const bindings = statement.importClause?.namedBindings;
+    return bindings && ts.isNamedImports(bindings) && bindings.elements.some(specifier =>
+      !specifier.isTypeOnly && (specifier.propertyName ?? specifier.name).text === 'mutateStudentState' &&
+      specifier.name.text === 'mutateStudentState');
+  });
+  let used = false;
+  walkAst(source, node => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'mutateStudentState') used = true;
+  });
+  assert.ok(imported && used, file + ' 必须使用 ./student-state.ts 的 mutateStudentState');
+}
+
+function checkAppTransactions() {
+  const source = parseSource(path.join(serverDir, 'app.ts'));
+  let loader: ts.ArrowFunction | undefined;
+  let loads = 0;
+  walkAst(source, node => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'getPacks' &&
+        node.initializer && ts.isArrowFunction(node.initializer)) loader = node.initializer;
+    if (!ts.isCallExpression(node)) return;
+    const callee = node.expression;
+    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression) || callee.expression.text !== 'store') return;
+    if (callee.name.text === 'latestPacks') {
+      loads++;
+      assert.ok(loader && node.pos >= loader.pos && node.end <= loader.end, 'store.latestPacks() 只能在按需加载的 getPacks 内调用');
+    }
+    if (callee.name.text !== 'contentTransaction') return;
+    const callback = node.arguments[0];
+    assert.ok(callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)), '内容事务必须使用可检查的内联回调');
+    walkAst(callback, child => {
+      if (!ts.isCallExpression(child)) return;
+      const target = child.expression;
+      const send = ts.isIdentifier(target) && target.text === 'send';
+      const response = ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) &&
+        target.expression.text === 'res' && ['writeHead', 'write', 'end'].includes(target.name.text);
+      assert.ok(!send && !response, '必须等 contentTransaction 提交后再发送 HTTP 响应');
+    });
+  });
+  assert.equal(loads, 1, '发布内容包必须统一通过 getPacks 按需加载');
+}
+
+test('Harness 护栏 13（横向超长行棘轮 + 后端事务与状态归属护栏）', () => {
+  assertRatchet({
+    name: 'LEGACY_LONG_LINE_RATCHET',
+    root: process.cwd(),
+    files: implementationFiles(),
+    exempt: rel => rel.startsWith('src/data/'),
+    defaultMax: 0,
+    strictTighten: true,
+    baseline: LEGACY_LONG_LINE_RATCHET,
+    countInFile: content => content.split(/\r?\n/).filter(line => line.length > 300).length,
+    remediation: '拆分超过 300 字符的行，保持逻辑清晰可读。',
+  });
+  for (const file of ['app.ts', 'practice-routes.ts', 'studio.ts']) checkStudentStateOwner(file);
+  checkAppTransactions();
 });

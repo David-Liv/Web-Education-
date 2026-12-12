@@ -31,6 +31,30 @@ test.before(async()=>{
 });
 test.after(async()=>{await app.close()});
 
+test('pack reads are scoped to the requested route', async t => {
+  const { cookie } = await student();
+  const db = app.store.db, original = db.prepare;
+  let reads = 0;
+  db.prepare = function(sql) {
+    if (/\bFROM\s+packs\b/i.test(sql)) reads++;
+    return original.call(this, sql);
+  };
+  try {
+    for (const [path, session] of [['/profile', cookie], ['/calculator', cookie], ['/admin/users', admin], ['/learning', cookie]]) {
+      assert.equal((await call(path, session)).status, 200);
+      assert.equal(reads, 0, path);
+    }
+    assert.equal((await call('/tasks', cookie, 'POST', { title: 'Task', date: '2028-02-14', start: '18:00', minutes: 30, subjectId: 'maths' })).status, 201);
+    assert.equal((await call('/notes', cookie, 'POST', { body: 'Note' })).status, 201);
+    assert.equal(reads, 0);
+    assert.equal((await call('/admin/content', admin)).status, 200);
+    assert.equal(reads, 1);
+    t.diagnostic('packs queries: profile/calculator/admin users/learning/tasks/notes 0 each, admin content 1');
+  } finally {
+    db.prepare = original;
+  }
+});
+
 test('web sessions remain HttpOnly and Bearer sessions take precedence over cookies and revoke independently',async()=>{
   const credentials={username:'developer',password};
   const web=await call('/auth/login','','POST',credentials);
@@ -159,10 +183,37 @@ test('draft bank refuses formal quizzes and needs two actual review identities p
   const {cookie}=await student();assert.equal((await call('/quizzes',cookie,'POST',{subjectId:'maths',count:5})).status,422);
   for(const p of (await app.store.latestPacks(false))){
     assert.equal((await call(`/admin/content/${p.id}/${p.version}/publish`,admin,'POST',{})).status,422);
-    for(const id of [...p.questions.map(q=>q.id),...p.lessons.map((_,i)=>`lesson-${i}`)]){await Promise.all([admin,reviewer].map(async who=>assert.equal((await call(`/admin/content/${p.id}/${p.version}/review`,who,'POST',{questionId:id,method:'自動化測試用復核身分，不代表實際人工審校',confirmed:true})).status,200)))}
-    assert.equal((await call(`/admin/content/${p.id}/${p.version}/publish`,admin,'POST',{})).status,200);
+    const path = '/admin/content/' + p.id + '/' + p.version;
+    for (const id of [...p.questions.map(q => q.id), ...p.lessons.map((_, i) => 'lesson-' + i)]) {
+      await Promise.all([admin, reviewer].map(async who => {
+        const review = await call(path + '/review', who, 'POST', { questionId: id, method: '自動化測試用復核身分，不代表實際人工審校', confirmed: true });
+        assert.equal(review.status, 200);
+        assert.ok(review.data.reviews.some((r: { questionId: string }) => r.questionId === id));
+      }));
+    }
+    const published = await call(path + '/publish', admin, 'POST', {});
+    assert.equal(published.status, 200);
+    assert.equal(published.data.status, 'published');
+    assert.deepEqual((await app.store.latestPacks()).find(row => row.id === p.id), published.data);
+    const csv = await fetch(base + '/api/v1' + path + '/csv', { headers: { Cookie: admin, 'X-Hokse-Client': '1' } });
+    assert.equal(csv.status, 200);
+    assert.equal(csv.headers.get('content-disposition'), 'attachment; filename="' + p.id + '-v' + p.version + '.csv"');
+    assert.equal(await csv.text(), packCSV(published.data).replace(/^\uFEFF/, ''));
   }
   assert.equal((await app.store.latestPacks()).length,2);
+});
+test('formal quiz protects newer answers from out-of-order saves', async () => {
+  const { cookie } = await student(), session = await quiz(cookie);
+  const path = '/quizzes/' + session.quiz.id, id = session.questions[0].id;
+  const save = (value: string, saveVersion?: number) => call(path + '/answers', cookie, 'PUT', { answers: { [id]: { value } }, saveVersion });
+  assert.deepEqual((await save('first')).data, { ok: true, answerVersion: 0 });
+  assert.deepEqual((await save('new', 2)).data, { ok: true, answerVersion: 2 });
+  const stale = await save('old', 1);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.data.error.code, 'STALE_DRAFT');
+  const current = (await call(path, cookie)).data.quiz;
+  assert.equal(current.answerVersion, 2);
+  assert.equal(current.answers[id].value, 'new');
 });
 test('question projections do not expose keys or hints; hints cannot be unmarked by client',async()=>{
   const {cookie}=await student(),q=await quiz(cookie);
@@ -237,7 +288,21 @@ test('content versions are immutable; CSV retains quoting and is validated befor
   const roundtrip=packFromCSV(text,{...metadata,version:2});assert.equal(validatePack(roundtrip).length,0);assert.equal(roundtrip.questions[0].prompt,p.questions[0].prompt);
   assert.equal((await call('/admin/content/import',admin,'POST',{pack:roundtrip,preview:true})).data.valid,true);
   assert.equal((await app.store.packs()).some(p=>p.version===2),false);
-  assert.equal((await call('/admin/content/import',admin,'POST',{pack:roundtrip,preview:false})).status,201);
+  const original = app.store.contentTransaction;
+  app.store.contentTransaction = fn => original.call(app.store, async () => {
+    await fn();
+    throw Object.assign(new Error('Simulated transaction failure'), { status: 409 });
+  }) as Promise<never>;
+  try {
+    assert.equal((await call('/admin/content/import', admin, 'POST', { pack: roundtrip, preview: false })).status, 409);
+  } finally {
+    app.store.contentTransaction = original;
+  }
+  assert.equal((await app.store.packs()).some(row => row.version === 2), false);
+  const imported = await call('/admin/content/import', admin, 'POST', { pack: roundtrip, preview: false });
+  assert.equal(imported.status, 201);
+  assert.deepEqual(imported.data, { valid: true, id: p.id, version: 2 });
+  assert.equal((await app.store.packs()).find(row => row.id === p.id && row.version === 2)?.status, 'draft');
   assert.equal((await call('/admin/content/import',admin,'POST',{pack:roundtrip,preview:false})).status,409);
   const bad=structuredClone(roundtrip);bad.version=3;bad.skills[0].prerequisites=[bad.skills[0].id];assert.equal((await call('/admin/content/import',admin,'POST',{pack:bad,preview:true})).data.valid,false);
 });

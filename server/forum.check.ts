@@ -1,4 +1,5 @@
-import { forumPermissions } from './forum.ts';
+import { ForumService, forumPermissions } from './forum.ts';
+import type { ForumModerationItem } from '../src/forum-types.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
@@ -254,6 +255,46 @@ test('supports polls, positive reactions, anonymized notifications, zero credit/
   } finally {
     await f.close();
   }
+});
+
+test('moderation batches reported posts, comments, parent posts and author mutes', async t => {
+  const f = await createForumFixture();
+  try {
+    const { alice, bob, carol, dev } = f.users, db = f.app.store.db;
+    const forum = new ForumService(f.app.store);
+    const expected: ForumModerationItem[] = [];
+    const mutedUntil = Date.now() + 3600000;
+    for (let i = 0; i < 4; i++) {
+      const post = await forum.createPost(alice, { boardId: 'lounge', title: 'Reported thread ' + i, body: 'Post body ' + i });
+      const targetType = i < 2 ? 'post' : 'comment';
+      const target = i < 2 ? post : (await forum.createComment(bob, post.id, { body: 'Reply ' + i, isAnonymous: true })).comments[0];
+      // Avoid timestamp ties on fast SQLite runs and exercise a different order from report insertion.
+      const createdAt = new Date(Date.UTC(2026, 0, [3, 1, 4, 2][i])).toISOString();
+      const table = targetType === 'post' ? 'forum_posts' : 'forum_comments';
+      await db.prepare('UPDATE ' + table + ' SET created_at=? WHERE id=?').run(createdAt, target.id);
+      const details = 'Report ' + i;
+      await forum.reportTarget(carol, { targetType, targetId: target.id, reason: 'spam', details });
+      const row = await db.prepare('SELECT created_at FROM forum_reports WHERE target_id=? AND reporter_id=?').get(target.id, carol.id);
+      expected.push({
+        targetType, targetId: target.id, postId: post.id, boardId: post.boardId, title: post.title,
+        excerpt: target.body, status: 'active', isAnonymous: i >= 2, reportCount: 1,
+        reasons: [{ reason: 'spam', details, createdAt: row!.created_at }],
+        authorMutedUntil: i >= 2 ? mutedUntil : null, canMuteAuthor: true, createdAt,
+      });
+    }
+    await db.prepare('UPDATE forum_profiles SET muted_until=? WHERE user_id=?').run(mutedUntil, bob.id);
+    const prepare = db.prepare;
+    let count = 0;
+    db.prepare = function(sql) { count++; return prepare.call(this, sql); };
+    let items: ForumModerationItem[];
+    try {
+      items = await forum.listModerationQueue(dev);
+    } finally { db.prepare = prepare; }
+    assert.ok(count <= 7, 'moderation queries: ' + count);
+    t.diagnostic('moderation queries for 2 posts + 2 comments: ' + count);
+    const ids = new Set(expected.map(item => item.targetId));
+    assert.deepEqual(items.filter(item => ids.has(item.targetId)), expected.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+  } finally { await f.close(); }
 });
 
 test('auto-hides content after 3 distinct community reports and enforces developer-only mute across anonymous posts', async () => {

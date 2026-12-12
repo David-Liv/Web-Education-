@@ -1,3 +1,4 @@
+import { mutateStudentState } from './student-state.ts';
 import {practiceRoutes} from './practice-routes.ts';
 import {ForumService} from './forum.ts';
 import {handleForumRoutes,injectForumOpenGraph} from './forum-routes.ts';
@@ -153,8 +154,8 @@ export function createPilot(options:Options={}){
       {const pbCtrl=new AbortController();res.once('close',()=>{if(!res.writableEnded)pbCtrl.abort()});if(await handlePlaybookRoutes(store,identity,path,method,input,url.searchParams,send,AbortSignal.any([pbCtrl.signal,AbortSignal.timeout(240000)])))return;if(await handlePartnerRoutes(store,identity,path,method,input,send,AbortSignal.any([pbCtrl.signal,AbortSignal.timeout(240000)])))return;}
       const handle=async(send:(data:any,status?:number)=>void)=>{
       const role=(allowed:string[])=>{if(!allowed.includes(identity.role))reject('此功能僅供獲授權的開發者／內容復核者',403,'FORBIDDEN')};
-      const change=async <T>(fn:(data:StudentState)=>T|Promise<T>)=>(await store.transaction(async ()=>{const data=(await store.state(identity.id));const result=await fn(data);(await store.save(identity.id,data));return result}));
-      const packs=(await store.latestPacks());
+      let latestPacksPromise: Promise<ContentPack[]> | undefined;
+      const getPacks = () => (latestPacksPromise ??= store.latestPacks());
       const coaching=[...units.map(u=>({...u,lessons:[{title:u.title,text:u.lesson,skillIds:u.skills.map(s=>s.id)}]})),factorisationCoachingPack];
       const allTopics=[...catalog.topics,...units.filter(u=>!catalog.topics.some(t=>t.id===u.topicId)).map(u=>({id:u.topicId,subjectId:u.subjectId,name:u.title,en:u.title,unit:u.title,module:'自主輔導',papers:['技能練習'],ready:true,summary:[u.lesson],source:'本平台原創學習參考；不是官方定級'}))];
       if(path==='/learning/weak-spot-report'&&method==='GET'){await billing.requireFeature(identity,'weak-spot-report');send(buildWeakSpotReport(await store.state(identity.id)));return;}
@@ -176,36 +177,91 @@ export function createPilot(options:Options={}){
       if(path==='/admin/grading'){
         role(['developer','reviewer']);
         if(method==='GET'){const rows=(await store.db.prepare('SELECT s.body,u.id,u.name FROM students s JOIN users u ON s.user_id=u.id').all()) as any[];const pending=rows.flatMap(row=>{const data:StudentState=JSON.parse(row.body);return data.quizzes.filter(q=>q.submittedAt).flatMap(q=>(q.results??[]).filter(m=>m.state==='pending').map(m=>({userId:row.id,studentName:row.name,quizId:q.id,question:q.snapshot.find(x=>x.id===m.questionId),answer:q.answers[m.questionId],attachmentUrl:q.answers[m.questionId]?.attachmentId?`/api/v1/admin/grading/attachments/${q.answers[m.questionId].attachmentId}`:undefined})))});send(pending);return}
-        if(method==='POST'){send((await store.transaction(async ()=>{const data=(await store.state(input.userId)),quiz=quizFor(data,input.quizId),q=quiz.snapshot.find(q=>q.id===input.questionId)??reject('題目不存在',404),mark=quiz.results?.find(m=>m.questionId===q.id);if(!mark||mark.state!=='pending')reject('此題不在待批改狀態',409);if(!Number.isFinite(input.awarded)||input.awarded<0||input.awarded>q.marks||typeof input.criticalPassed!=='boolean'||String(input.feedback??'').trim().length<8||input.awarded===q.marks&&!input.criticalPassed)reject('得分、關鍵條件及回饋無效');mark.awarded=input.awarded;mark.correct=input.awarded===q.marks;mark.explanation=String(input.feedback).slice(0,4000);mark.state='graded';mark.feedbackSource='manual';mark.reviewedBy=identity.id;mark.reviewedAt=new Date().toISOString();const pack=quiz.blueprints?.find(p=>p.topicId===q.topicId)??packs.find(p=>p.topicId===q.topicId);data.evidence.push({id:crypto.randomUUID(),topicId:q.topicId,questionId:q.id,quizId:quiz.id,date:data.profile.date,at:quiz.submittedAt!,awarded:input.awarded,max:q.marks,independent:!!quiz.independence?.[q.id],familyId:q.familyId,skillIds:q.skillIds,requiredSkillIds:pack?.skills.map(s=>s.id),contentVersion:quiz.contentVersions.join(','),ruleVersion:RULE_VERSION,criticalPassed:input.criticalPassed,reviewed:true});for(const id of q.skillIds)data.cycles=updateCycle(data.cycles,id,mark.correct===true,q.id,new Date().toISOString());if(mark.correct===false){data.wrong.push({questionId:q.id,topicId:q.topicId,lastAnswer:quiz.answers[q.id]?.value??'',date:data.profile.date,reason:'待確認',resolved:false});data.errors.push({questionId:q.id,quizId:quiz.id,topicId:q.topicId,skillIds:q.skillIds,observed:'人工評分依據：'+mark.explanation,candidates:[],status:'reviewed',history:[{at:mark.reviewedAt,value:mark.explanation,by:identity.id}]})}quiz.response={skills:packs.filter(p=>quiz.topicIds.includes(p.topicId)).flatMap(p=>p.skills.map(s=>assessSkill(s,data.evidence))),scope:'只涵蓋本次單元技能，不代表整科 DSE 等級',nextStep:true,pausedSkills:data.cycles.filter(c=>c.paused).map(c=>c.skillId)};(await store.save(input.userId,data));return {ok:true,reviewer:identity.name}})));return}
+        if (method === 'POST') {
+          const packs = await getPacks();
+          send(await mutateStudentState(store, input.userId, data => {
+            const quiz = quizFor(data, input.quizId);
+            const q = quiz.snapshot.find(q => q.id === input.questionId) ?? reject('題目不存在', 404);
+            const mark = quiz.results?.find(m => m.questionId === q.id);
+            if (!mark || mark.state !== 'pending') reject('此題不在待批改狀態', 409);
+            if (!Number.isFinite(input.awarded) || input.awarded < 0 || input.awarded > q.marks ||
+                typeof input.criticalPassed !== 'boolean' || String(input.feedback ?? '').trim().length < 8 ||
+                input.awarded === q.marks && !input.criticalPassed) reject('得分、關鍵條件及回饋無效');
+            mark.awarded=input.awarded;
+            mark.correct=input.awarded===q.marks;
+            mark.explanation=String(input.feedback).slice(0,4000);
+            mark.state='graded';
+            mark.feedbackSource='manual';
+            mark.reviewedBy=identity.id;
+            mark.reviewedAt=new Date().toISOString();
+            const pack=quiz.blueprints?.find(p=>p.topicId===q.topicId)??packs.find(p=>p.topicId===q.topicId);
+            data.evidence.push({
+              id: crypto.randomUUID(), topicId: q.topicId, questionId: q.id, quizId: quiz.id, date: data.profile.date,
+              at: quiz.submittedAt!, awarded: input.awarded, max: q.marks, independent: !!quiz.independence?.[q.id],
+              familyId: q.familyId, skillIds: q.skillIds, requiredSkillIds: pack?.skills.map(s => s.id),
+              contentVersion: quiz.contentVersions.join(','), ruleVersion: RULE_VERSION, criticalPassed: input.criticalPassed, reviewed: true,
+            });
+            for (const id of q.skillIds) data.cycles = updateCycle(data.cycles, id, mark.correct === true, q.id, new Date().toISOString());
+            if (mark.correct === false) {
+              data.wrong.push({ questionId: q.id, topicId: q.topicId, lastAnswer: quiz.answers[q.id]?.value ?? '', date: data.profile.date, reason: '待確認', resolved: false });
+              data.errors.push({
+                questionId: q.id, quizId: quiz.id, topicId: q.topicId, skillIds: q.skillIds, observed: '人工評分依據：' + mark.explanation,
+                candidates: [], status: 'reviewed', history: [{ at: mark.reviewedAt, value: mark.explanation, by: identity.id }],
+              });
+            }
+            quiz.response = {
+              skills: packs.filter(p => quiz.topicIds.includes(p.topicId)).flatMap(p => p.skills.map(s => assessSkill(s, data.evidence))),
+              scope: '只涵蓋本次單元技能，不代表整科 DSE 等級', nextStep: true, pausedSkills: data.cycles.filter(c => c.paused).map(c => c.skillId),
+            };
+            return { ok: true, reviewer: identity.name };
+          }));
+          return;
+        }
       }
       if(path.startsWith('/admin/grading/attachments/')&&method==='GET'){role(['developer','reviewer']);const id=path.split('/').at(-1)!;const rows=(await store.db.prepare('SELECT body FROM students').all()) as any[];if(!rows.some(r=>(JSON.parse(r.body) as StudentState).quizzes.some(q=>q.submittedAt&&q.results?.some(m=>m.state==='pending'&&q.answers[m.questionId]?.attachmentId===id))))reject('此附件不屬於待批改作答',404);const file=(await store.db.prepare('SELECT * FROM files WHERE id=?').get(id)) as any;if(!file)reject('附件不存在',404);res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'});res.end(file.data);return}
       if(path==='/admin/content/import'&&method==='POST'){
         role(['developer','reviewer']);let pack:ContentPack;
         try{pack=input.csv?packFromCSV(input.csv,input.metadata):structuredClone(input.pack);if(!pack)reject('缺少內容包');pack.status='draft';pack.reviews=[];pack.professionalVerified=false;delete pack.publishedAt;const errors=validatePack(pack);if(errors.length){send({valid:false,errors});return}}catch(e){reject(`匯入格式無效：${(e as Error).message}`)}
-        await store.contentTransaction(async()=>{
-        if((await store.packs()).some(p=>p.id===pack.id&&p.version===pack.version))reject('此版本已存在；請增加版本號，不能覆寫既有內容',409);
-        const otherPacks=(await store.packs()).filter(p=>p.id!==pack.id);
-        if(otherPacks.some(p=>p.topicId===pack.topicId||p.questions.some(q=>pack.questions.some(item=>item.id===q.id))||p.skills.some(s=>pack.skills.some(item=>item.id===s.id))))reject('單元、題號或技能與另一內容包衝突；同一內容請沿用內容包 ID 並增加版本',409,'CONTENT_CONFLICT');
-        if(input.preview!==false){send({valid:true,pack,previewOnly:true});return}
-        (await store.putPack(pack));send({valid:true,id:pack.id,version:pack.version},201);return;
-        });return;
+        const result = await store.contentTransaction(async () => {
+          const existing = await store.packs();
+          if(existing.some(p=>p.id===pack.id&&p.version===pack.version))reject('此版本已存在；請增加版本號，不能覆寫既有內容',409);
+          const otherPacks=existing.filter(p=>p.id!==pack.id);
+          if(otherPacks.some(p=>p.topicId===pack.topicId||p.questions.some(q=>pack.questions.some(item=>item.id===q.id))||p.skills.some(s=>pack.skills.some(item=>item.id===s.id))))reject('單元、題號或技能與另一內容包衝突；同一內容請沿用內容包 ID 並增加版本',409,'CONTENT_CONFLICT');
+          if (input.preview !== false) return { status: 200, body: { valid: true, pack, previewOnly: true } };
+          await store.putPack(pack);
+          return { status: 201, body: { valid: true, id: pack.id, version: pack.version } };
+        });
+        send(result.body, result.status);
+        return;
       }
       const contentMatch=path.match(/^\/admin\/content\/([^/]+)\/(\d+)(?:\/(review|publish|csv))?$/);
-      if(contentMatch){role(['developer','reviewer']);const [,id,version,action]=contentMatch;await store.contentTransaction(async()=>{const pack=(await store.packs()).find(p=>p.id===id&&p.version===Number(version))??reject('內容版本不存在',404);
-        if(action==='csv'&&method==='GET'){res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="${id}-v${version}.csv"`});res.end(packCSV(pack));return}
-        if(action==='review'&&method==='POST'){
-          if(pack.status==='published')reject('已發布版本不可修改，請建立新版本',409);
-          const lesson=String(input.questionId??'').match(/^lesson-(\d+)$/);const validTarget=pack.questions.some(q=>q.id===input.questionId)||!!lesson&&Number(lesson[1])<pack.lessons.length;
-          if(!validTarget||String(input.method??'').trim().length<8||input.confirmed!==true)reject('請逐題／逐段核對，並記錄答案、評分點或教材的復核方法');
-          pack.reviews=pack.reviews.filter(r=>!(r.userId===identity.id&&r.questionId===input.questionId));pack.reviews.push({questionId:input.questionId,userId:identity.id,reviewer:identity.name,at:new Date().toISOString(),method:input.method.slice(0,1000)});(await store.putPack(pack));send(pack);return;
-        }
-        if(action==='publish'&&method==='POST'){
-          const errors=validatePack(pack);const pending=[...pack.questions.map(q=>q.id),...pack.lessons.map((_,i)=>`lesson-${i}`)].filter(id=>new Set(pack.reviews.filter(r=>r.questionId===id).map(r=>r.userId)).size<2);
-          if(errors.length||pending.length)reject(`尚不能發布：${errors.join('；')||`${pending.length} 個題目／教學段落未完成兩個不同帳戶的復核`}`,422,'REVIEW_REQUIRED');
-          pack.status='published';pack.publishedAt=new Date().toISOString();(await store.putPack(pack));send(pack);return;
-        }
-        reject('找不到此內容操作',404);
-      });return}
+      if(contentMatch){role(['developer','reviewer']);const [,id,version,action]=contentMatch;
+        const result = await store.contentTransaction(async () => {
+          const pack=(await store.packs()).find(p=>p.id===id&&p.version===Number(version))??reject('內容版本不存在',404);
+          if (action === 'csv' && method === 'GET') return { kind: 'csv' as const, csv: packCSV(pack), filename: id + '-v' + version + '.csv' };
+          if(action==='review'&&method==='POST'){
+            if(pack.status==='published')reject('已發布版本不可修改，請建立新版本',409);
+            const lesson=String(input.questionId??'').match(/^lesson-(\d+)$/);const validTarget=pack.questions.some(q=>q.id===input.questionId)||!!lesson&&Number(lesson[1])<pack.lessons.length;
+            if(!validTarget||String(input.method??'').trim().length<8||input.confirmed!==true)reject('請逐題／逐段核對，並記錄答案、評分點或教材的復核方法');
+            pack.reviews=pack.reviews.filter(r=>!(r.userId===identity.id&&r.questionId===input.questionId));pack.reviews.push({questionId:input.questionId,userId:identity.id,reviewer:identity.name,at:new Date().toISOString(),method:input.method.slice(0,1000)});
+            await store.putPack(pack);
+            return { kind: 'json' as const, body: pack };
+          }
+          if(action==='publish'&&method==='POST'){
+            const errors=validatePack(pack);const pending=[...pack.questions.map(q=>q.id),...pack.lessons.map((_,i)=>`lesson-${i}`)].filter(id=>new Set(pack.reviews.filter(r=>r.questionId===id).map(r=>r.userId)).size<2);
+            if(errors.length||pending.length)reject(`尚不能發布：${errors.join('；')||`${pending.length} 個題目／教學段落未完成兩個不同帳戶的復核`}`,422,'REVIEW_REQUIRED');
+            pack.status='published';pack.publishedAt=new Date().toISOString();
+            await store.putPack(pack);
+            return { kind: 'json' as const, body: pack };
+          }
+          reject('找不到此內容操作',404);
+        });
+        if (result.kind === 'csv') {
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + result.filename + '"' });
+          res.end(result.csv);
+        } else send(result.body);
+        return;
+      }
       if(path==='/admin/model'){
         role(['developer']);if(method==='GET'){send(publicModel((await store.model())));return}if(method==='PUT'){const config=validateModel(input,(await store.model()));if(config.enabled&&!config.model)reject('請先選擇模型，再套用至全部使用者；也可停用後只保存服務設定');(await store.putModel(config));send(publicModel(config));return}
       }
@@ -216,13 +272,28 @@ export function createPilot(options:Options={}){
         if(path.endsWith('/models')){const models=await listModels(config);if(!draft){config.models=models;(await store.putModel(config))}else if(previous&&previous.baseUrl===config.baseUrl&&previous.secret===config.secret&&previous.protocol===config.protocol){previous.models=models;(await store.putModel(previous))}send({models,scope:draft?'draft':'saved'});return}
         if(path.endsWith('/test')){const text=await generate({...config,enabled:true},[{role:'user',content:'請用一句簡短繁體中文確認你可回覆文字。'}]);const tested={at:new Date().toISOString(),model:config.model,ok:true};if(!draft){config.tested=tested;(await store.putModel(config))}send({ok:true,text,tested,scope:draft?'draft':'saved',capabilities:{text:true,images:'未測試',nativeStreaming:'未測試',structuredOutput:'未測試'}});return}
       }
-      if(path==='/catalog'&&method==='GET'){const topicIds=new Set(packs.map(p=>p.topicId));send({...catalog,topics:allTopics.map(t=>{const p=packs.find(p=>p.topicId===t.id),c=coaching.find(u=>u.topicId===t.id);return {...t,ready:topicIds.has(t.id)||!!c,summary:p?.lessons.map(l=>l.text)??(c?c.lessons.map(l=>l.text):[]),example:undefined,formula:undefined,misconception:undefined,source:p?.source??(c?'本平台原創自主輔導參考；不是已審校題庫':t.source)}}),sources:[...catalog.sources,{label:'首期真實內容',url:'/pilot',note:'只對已完成內容復核的二次方程、酸鹼與滴定開放正式診斷'}]});return}
-      if(path.startsWith('/content/')&&method==='GET'){const p=(packs.find(p=>p.topicId===path.split('/')[2])??coaching.find(p=>p.topicId===path.split('/')[2]))??reject('此內容尚未發布',404);send({topicId:p.topicId,title:p.title,version:'version' in p?p.version:1,lessons:p.lessons,skills:p.skills});return}
-      if(path==='/bootstrap'&&method==='GET'){send(studentView((await store.state(identity.id)),identity,packs));return}
-      if(path==='/calculator'){if(method==='GET'){send(sanitizeCalculatorState((await store.state(identity.id)).calculator));return}if(method==='PUT'){send((await change(data=>{const next=sanitizeCalculatorState(input);next.updatedAt=new Date().toISOString();data.calculator=next;return next})));return}}
+      if(path==='/catalog'&&method==='GET'){
+        const packs = await getPacks();
+        const topicIds=new Set(packs.map(p=>p.topicId));send({...catalog,topics:allTopics.map(t=>{const p=packs.find(p=>p.topicId===t.id),c=coaching.find(u=>u.topicId===t.id);return {...t,ready:topicIds.has(t.id)||!!c,summary:p?.lessons.map(l=>l.text)??(c?c.lessons.map(l=>l.text):[]),example:undefined,formula:undefined,misconception:undefined,source:p?.source??(c?'本平台原創自主輔導參考；不是已審校題庫':t.source)}}),sources:[...catalog.sources,{label:'首期真實內容',url:'/pilot',note:'只對已完成內容復核的二次方程、酸鹼與滴定開放正式診斷'}]});return}
+      if(path.startsWith('/content/')&&method==='GET'){
+        const packs = await getPacks();
+        const p=(packs.find(p=>p.topicId===path.split('/')[2])??coaching.find(p=>p.topicId===path.split('/')[2]))??reject('此內容尚未發布',404);send({topicId:p.topicId,title:p.title,version:'version' in p?p.version:1,lessons:p.lessons,skills:p.skills});return}
+      if(path==='/bootstrap'&&method==='GET'){send(studentView((await store.state(identity.id)),identity,await getPacks()));return}
+      if (path === '/calculator') {
+        if (method === 'GET') { send(sanitizeCalculatorState((await store.state(identity.id)).calculator)); return; }
+        if (method === 'PUT') {
+          send(await mutateStudentState(store, identity.id, data => {
+            const next = sanitizeCalculatorState(input);
+            next.updatedAt = new Date().toISOString();
+            data.calculator = next;
+            return next;
+          }));
+          return;
+        }
+      }
       if(path==='/profile'&&method==='GET'){send((await store.state(identity.id)).profile);return}
       if(path==='/profile'&&method==='PATCH'){
-        send((await change(data=>{
+        send((await mutateStudentState(store, identity.id, data=>{
           const allowed:readonly string[]=EDITABLE_PROFILE_FIELDS;
           if(Object.keys(input).some(k=>!allowed.includes(k)))reject('此設定不能修改');
           if(input.name!==undefined&&(!String(input.name).trim()||String(input.name).length>30))reject('名字須為 1–30 字');
@@ -240,24 +311,50 @@ export function createPilot(options:Options={}){
           Object.assign(data.profile,input);data.profile.backupProgrammes=[...new Set(data.profile.backupProgrammes)].filter(id=>id!==data.profile.primaryProgramme);return data.profile;
         })));return;
       }
-      if(path==='/question-options'&&method==='GET'){send(packs.flatMap(p=>p.questions).map(q=>({id:q.id,topicId:q.topicId,paper:q.paper,kind:q.kind,difficulty:q.difficulty})));return}
-      if(path==='/quizzes'&&method==='POST'){send((await change(data=>{const q=createQuiz(data,packs,input);return {quiz:publicQuiz(q),questions:q.snapshot.map(publicQuestion)}})),201);return}
+      if(path==='/question-options'&&method==='GET'){send((await getPacks()).flatMap(p=>p.questions).map(q=>({id:q.id,topicId:q.topicId,paper:q.paper,kind:q.kind,difficulty:q.difficulty})));return}
+      if(path==='/quizzes'&&method==='POST'){
+        const packs = await getPacks();
+        send((await mutateStudentState(store, identity.id, data=>{const q=createQuiz(data,packs,input);return {quiz:publicQuiz(q),questions:q.snapshot.map(publicQuestion)}})),201);return}
       const quizMatch=path.match(/^\/quizzes\/([^/]+)(?:\/(answers|submit|hint|review-grade))?$/);
       if(quizMatch){const [,id,action]=quizMatch;
         if(!action&&method==='GET'){const q=quizFor((await store.state(identity.id)),id);send({quiz:publicQuiz(q),questions:q.snapshot.map(publicQuestion)});return}
-        if(action==='hint'&&method==='POST'){send((await change(data=>{const q=quizFor(data,id);if(q.submittedAt||q.kind==='timed')reject('此測驗不開放提示',409);const item=q.snapshot.find(q=>q.id===input.questionId)??reject('題目不屬於此測驗',404);if(!data.assists.some(a=>a.quizId===id&&a.questionId===item.id&&a.kind==='hint'))data.assists.push({questionId:item.id,quizId:id,at:new Date().toISOString(),kind:'hint'});if(q.answers[item.id])q.answers[item.id].hinted=true;return {hint:item.hint}})));return}
-        if(action==='answers'&&method==='PUT'){send((await change(data=>{const q=quizFor(data,id);saveAnswers(data,q,input.answers);return publicQuiz(q)})));return}
-        if(action==='submit'&&method==='POST'){send((await change(data=>{const q=quizFor(data,id);if(!q.submittedAt&&input.answers&&!(q.kind==='timed'&&Date.now()>Date.parse(q.startedAt)+q.durationMinutes*60000))saveAnswers(data,q,input.answers);return submitQuiz(data,q,packs)})));return}
+        if(action==='hint'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{const q=quizFor(data,id);if(q.submittedAt||q.kind==='timed')reject('此測驗不開放提示',409);const item=q.snapshot.find(q=>q.id===input.questionId)??reject('題目不屬於此測驗',404);if(!data.assists.some(a=>a.quizId===id&&a.questionId===item.id&&a.kind==='hint'))data.assists.push({questionId:item.id,quizId:id,at:new Date().toISOString(),kind:'hint'});if(q.answers[item.id])q.answers[item.id].hinted=true;return {hint:item.hint}})));return}
+        if (action === 'answers' && method === 'PUT') {
+          send(await mutateStudentState(store, identity.id, data => {
+            const q = quizFor(data, id);
+            saveAnswers(data, q, input.answers, undefined, typeof input.saveVersion === 'number' ? input.saveVersion : undefined);
+            return { ok: true, answerVersion: q.answerVersion ?? 0 };
+          }));
+          return;
+        }
+        if (action === 'submit' && method === 'POST') {
+          const packs = await getPacks();
+          send(await mutateStudentState(store, identity.id, data => {
+            const q = quizFor(data, id);
+            const expired = q.kind === 'timed' && Date.now() > Date.parse(q.startedAt) + q.durationMinutes * 60000;
+            if (!q.submittedAt && input.answers && !expired) saveAnswers(data, q, input.answers);
+            return submitQuiz(data, q, packs);
+          }));
+          return;
+        }
       }
-      if(path==='/learning-state'&&method==='GET'){const data=(await store.state(identity.id));send({skills:packs.flatMap(p=>p.skills.map(s=>assessSkill(s,data.evidence))),cycles:data.cycles});return}
-      if(path==='/plans/reconcile'&&method==='POST'){await billing.requireFeature(identity,'calendar-advanced');send((await store.transaction(async ()=>{const data=(await store.state(identity.id)),changed=reconcileToday(data);if(changed)(await store.save(identity.id,data));return {changed}})));return}
+      if(path==='/learning-state'&&method==='GET'){
+        const packs = await getPacks();
+        const data=(await store.state(identity.id));send({skills:packs.flatMap(p=>p.skills.map(s=>assessSkill(s,data.evidence))),cycles:data.cycles});return}
+      if (path === '/plans/reconcile' && method === 'POST') {
+        await billing.requireFeature(identity, 'calendar-advanced');
+        send(await mutateStudentState(store, identity.id, data => ({ changed: reconcileToday(data) }), { shouldSave: result => Boolean(result.changed) }));
+        return;
+      }
       if(path==='/remediation'&&method==='POST'){
-        send((await change(data=>{if(!['worked-example','prerequisite','rest'].includes(input.action))reject('補救動作無效');const c=data.cycles.find(c=>c.skillId===input.skillId)??reject('補救周期不存在',404);if(input.action!=='rest'){const p=packs.find(p=>p.skills.some(s=>s.id===c.skillId))!;recordLearning(data,p.topicId,`前置補救 · ${c.skillId}`,'lesson',5,'/pilot');c.failures=0;c.paused=false;c.questionIds=[];c.updatedAt=new Date().toISOString();return {cycle:c,lessons:p.lessons,topicId:p.topicId,title:p.title}}return {cycle:c}})));return;
+        send((await mutateStudentState(store, identity.id, async data=>{if(!['worked-example','prerequisite','rest'].includes(input.action))reject('補救動作無效');const c=data.cycles.find(c=>c.skillId===input.skillId)??reject('補救周期不存在',404);if(input.action!=='rest'){const p=(await getPacks()).find(p=>p.skills.some(s=>s.id===c.skillId))!;recordLearning(data,p.topicId,`前置補救 · ${c.skillId}`,'lesson',5,'/pilot');c.failures=0;c.paused=false;c.questionIds=[];c.updatedAt=new Date().toISOString();return {cycle:c,lessons:p.lessons,topicId:p.topicId,title:p.title}}return {cycle:c}})));return;
       }
       if(path==='/daily-review'&&method==='GET'){send(reviewView((await store.state(identity.id)),allTopics));return}
       const reviewMatch=path.match(/^\/review-items\/([^/]+)(?:\/(complete))?$/);
-      if(reviewMatch){const [,id,action]=reviewMatch;if(action==='complete'&&method==='POST'){send((await change(data=>{completeReview(data,id);return reviewView(data,allTopics)})));return}if(method==='PATCH'){send((await change(data=>{const r=data.reviews.find(r=>r.id===id)??reject('復習不存在',404);if(input.confidence){if(!['不懂','模糊','熟悉'].includes(input.confidence))reject('自評無效');r.confidence=input.confidence}if(input.postpone){r.dueDate=addDays(data.profile.date,1);r.postponedUntil=r.dueDate}return r})));return}}
-      if(path==='/events'&&method==='POST'){send((await change(data=>{if(!packs.some(p=>p.topicId===input.topicId)&&!coaching.some(u=>u.topicId===input.topicId))reject('此單元未開放',422);if(!['lesson','quiz','chat','review',undefined].includes(input.type))reject('活動類型無效');if(!data.events.some(e=>e.topicId===input.topicId&&e.type===(input.type??'lesson')&&e.date===data.profile.date))recordLearning(data,input.topicId,'完成單元學習',input.type??'lesson',Math.max(1,Math.min(60,Number(input.minutes)||10)),`/subjects/${input.topicId}`);return {ok:true}})));return}
+      if(reviewMatch){const [,id,action]=reviewMatch;if(action==='complete'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{completeReview(data,id);return reviewView(data,allTopics)})));return}if(method==='PATCH'){send((await mutateStudentState(store, identity.id, data=>{const r=data.reviews.find(r=>r.id===id)??reject('復習不存在',404);if(input.confidence){if(!['不懂','模糊','熟悉'].includes(input.confidence))reject('自評無效');r.confidence=input.confidence}if(input.postpone){r.dueDate=addDays(data.profile.date,1);r.postponedUntil=r.dueDate}return r})));return}}
+      if(path==='/events'&&method==='POST'){
+        const packs = await getPacks();
+        send((await mutateStudentState(store, identity.id, data=>{if(!packs.some(p=>p.topicId===input.topicId)&&!coaching.some(u=>u.topicId===input.topicId))reject('此單元未開放',422);if(!['lesson','quiz','chat','review',undefined].includes(input.type))reject('活動類型無效');if(!data.events.some(e=>e.topicId===input.topicId&&e.type===(input.type??'lesson')&&e.date===data.profile.date))recordLearning(data,input.topicId,'完成單元學習',input.type??'lesson',Math.max(1,Math.min(60,Number(input.minutes)||10)),`/subjects/${input.topicId}`);return {ok:true}})));return}
       const wrongMatch=path.match(/^\/wrong\/([^/]+)$/);
       const analyseMatch=path.match(/^\/wrong\/([^/]+)\/analyse$/);
       if(analyseMatch&&method==='POST'){
@@ -265,39 +362,57 @@ export function createPilot(options:Options={}){
         const result=await generate(config,[{role:'system',content:'只回 JSON：{"candidates":[{"reason":"候選原因","evidence":"學生作答中的具體依據"}]}。最多三項。沒有過程就保留不確定，不憑最終答案斷定錯因。學生可以糾正，不能改分數或掌握度。'},{role:'user',content:JSON.stringify({prompt:q.prompt,answer:q.answer,observed:error.observed})}]);
         let parsed:any;try{parsed=JSON.parse(result.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''))}catch{reject('模型回應格式不符合要求，未修改錯因',502,'INVALID_MODEL_OUTPUT')}
         if(!Array.isArray(parsed.candidates)||parsed.candidates.length>3||parsed.candidates.some((c:any)=>typeof c.reason!=='string'||typeof c.evidence!=='string'||c.reason.length>300||c.evidence.length>1000))reject('模型候選格式無效，未修改錯因',502,'INVALID_MODEL_OUTPUT');
-        send((await change(data=>{const current=data.errors.find(e=>e.quizId===error.quizId&&e.questionId===error.questionId)??reject('錯因記錄已改變',409);current.candidates=parsed.candidates.map((c:any)=>({reason:c.reason,evidence:c.evidence,source:'ai'}));return current})));return;
+        send(await mutateStudentState(store, identity.id, data => {
+          const current = data.errors.find(e => e.quizId === error.quizId && e.questionId === error.questionId) ?? reject('錯因記錄已改變', 409);
+          current.candidates = parsed.candidates.map((c: { reason: string; evidence: string }) => ({ reason: c.reason, evidence: c.evidence, source: 'ai' }));
+          return current;
+        }));
+        return;
       }
-      if(wrongMatch){const id=wrongMatch[1];if(method==='GET'){send((await change(data=>{const q=data.quizzes.filter(q=>q.submittedAt).flatMap(q=>q.snapshot).find(q=>q.id===id)??reject('未開放此題答案',404);data.assists.push({questionId:id,quizId:'wrong',kind:'feedback',at:new Date().toISOString()});return q})));return}if(method==='PATCH'){send((await change(data=>{const wrong=data.wrong.find(w=>w.questionId===id)??reject('錯題不存在',404);if(input.reason){wrong.reason=String(input.reason).slice(0,500);const e=data.errors.filter(e=>e.questionId===id).at(-1);if(e){e.selected=wrong.reason;e.status=wrong.reason==='不確定'?'uncertain':'student-confirmed';e.history.push({at:new Date().toISOString(),value:wrong.reason,by:identity.id})}}if(input.resolved===true)reject('訂正與穩定掌握分開；請用不同新題復測',409,'EVIDENCE_REQUIRED');return wrong})));return}}
-      if(path==='/plans/preview'&&method==='POST'){await billing.requireFeature(identity,'ai-plan');const data=(await store.state(identity.id));if(input.maintainTopic&&!planningPacks(packs).some(p=>p.topicId===input.maintainTopic))reject('維持單元無效');if(input.subjectFocus&&(!Array.isArray(input.subjectFocus)||input.subjectFocus.some((id:string)=>!data.profile.subjects.includes(id))))reject('優先科目無效');const p=planStudent(data,planningPacks(packs),catalog.programmes.find(p=>p.id===data.profile.primaryProgramme),new Date(),{maintainTopic:input.maintainTopic,subjectFocus:input.subjectFocus});(await store.putPreview(identity.id,p));send(p);return}
+      if(wrongMatch){const id=wrongMatch[1];if(method==='GET'){send((await mutateStudentState(store, identity.id, data=>{const q=data.quizzes.filter(q=>q.submittedAt).flatMap(q=>q.snapshot).find(q=>q.id===id)??reject('未開放此題答案',404);data.assists.push({questionId:id,quizId:'wrong',kind:'feedback',at:new Date().toISOString()});return q})));return}if(method==='PATCH'){send((await mutateStudentState(store, identity.id, data=>{const wrong=data.wrong.find(w=>w.questionId===id)??reject('錯題不存在',404);if(input.reason){wrong.reason=String(input.reason).slice(0,500);const e=data.errors.filter(e=>e.questionId===id).at(-1);if(e){e.selected=wrong.reason;e.status=wrong.reason==='不確定'?'uncertain':'student-confirmed';e.history.push({at:new Date().toISOString(),value:wrong.reason,by:identity.id})}}if(input.resolved===true)reject('訂正與穩定掌握分開；請用不同新題復測',409,'EVIDENCE_REQUIRED');return wrong})));return}}
+      if(path==='/plans/preview'&&method==='POST'){await billing.requireFeature(identity,'ai-plan');
+        const packs = await getPacks();
+        const data=(await store.state(identity.id));if(input.maintainTopic&&!planningPacks(packs).some(p=>p.topicId===input.maintainTopic))reject('維持單元無效');if(input.subjectFocus&&(!Array.isArray(input.subjectFocus)||input.subjectFocus.some((id:string)=>!data.profile.subjects.includes(id))))reject('優先科目無效');const p=planStudent(data,planningPacks(packs),catalog.programmes.find(p=>p.id===data.profile.primaryProgramme),new Date(),{maintainTopic:input.maintainTopic,subjectFocus:input.subjectFocus});(await store.putPreview(identity.id,p));send(p);return}
       if(path==='/plans/explain'&&method==='POST'){
         await billing.requireFeature(identity,'ai-plan');
         const p=(await store.preview(identity.id,input.previewId))??reject('預覽不存在',404);if(p.revision!==(await store.state(identity.id)).revision)reject('預覽已過期，請先重新產生',409,'STALE_PREVIEW');
         const config=(await store.model())??reject('開發者尚未設定模型',503,'MODEL_NOT_CONFIGURED');
         const explanation=await generate(config,[{role:'system',content:'你是香港中學生的學習助手。只解釋給定排程的依據、時間取捨和未知項，不修改任務，不作 DSE 成績或錄取保證。以簡明繁體中文回覆。'},{role:'user',content:JSON.stringify({allocations:p.allocations,tasks:p.tasks.map(t=>({title:t.title,minutes:t.minutes,reason:t.reason})),unscheduled:p.unscheduled})}]);send({explanation});return;
       }
-      if(path==='/plans/apply'&&method==='POST'){await billing.requireFeature(identity,'ai-plan');send((await change(async data=>{if(typeof input.previewId!=='string')reject('請指定剛才檢視的預覽');const p=(await store.preview(identity.id,input.previewId))??reject('預覽不存在',404);if(data.appliedPreviews.includes(p.previewId))return {alreadyApplied:true,...p};if(p.programmeId!==(data.profile.primaryProgramme??null)||p.scoringVersion!==SCORING_VERSION||p.revision!==data.revision||p.planDate!==data.profile.date||p.contentSignature!==planningPacks(packs).map(p=>`${p.id}@${p.version}`).sort().join(','))reject('目標、證據或日曆已變更，請重新預覽',409,'STALE_PREVIEW');data.tasks=[...data.tasks.filter(t=>t.locked||t.schedule==='floating'||t.status==='done'||t.kind==='exam'||t.date<data.profile.date||t.date>addDays(data.profile.date,13)),...p.tasks];data.weeks=p.weeks;data.appliedPreviews.push(p.previewId);return p})));return}
+      if(path==='/plans/apply'&&method==='POST'){await billing.requireFeature(identity,'ai-plan');
+        const packs = await getPacks();
+        send((await mutateStudentState(store, identity.id, async data=>{if(typeof input.previewId!=='string')reject('請指定剛才檢視的預覽');const p=(await store.preview(identity.id,input.previewId))??reject('預覽不存在',404);if(data.appliedPreviews.includes(p.previewId))return {alreadyApplied:true,...p};if(p.programmeId!==(data.profile.primaryProgramme??null)||p.scoringVersion!==SCORING_VERSION||p.revision!==data.revision||p.planDate!==data.profile.date||p.contentSignature!==planningPacks(packs).map(p=>`${p.id}@${p.version}`).sort().join(','))reject('目標、證據或日曆已變更，請重新預覽',409,'STALE_PREVIEW');data.tasks=[...data.tasks.filter(t=>t.locked||t.schedule==='floating'||t.status==='done'||t.kind==='exam'||t.date<data.profile.date||t.date>addDays(data.profile.date,13)),...p.tasks];data.weeks=p.weeks;data.appliedPreviews.push(p.previewId);return p})));return}
       if(path==='/programmes/compare'&&method==='GET'){const data=await store.state(identity.id);const ids=[data.profile.primaryProgramme,...data.profile.backupProgrammes].filter(Boolean);send(ids.map(id=>catalog.programmes.find(p=>p.id===id)).filter((p):p is typeof catalog.programmes[number]=>!!p).map(p=>programmeComparison(p,data.profile,catalog.programmes)));return}
       if(path==='/strategy'&&method==='POST'){const data=(await store.state(identity.id)),p=catalog.programmes.find(p=>p.id===data.profile.primaryProgramme);if(!p)reject('請先選主目標課程');const costs=input.costs??[];if(!Array.isArray(costs)||costs.length>80||costs.some(c=>!c||!Array.isArray(c.hours)||c.hours.length!==2||c.hours.some((n:any)=>!Number.isFinite(n)||n<0)||c.hours[0]>c.hours[1]||!String(c.source??'').trim()||String(c.source).length>500))reject('成本範圍或依據無效');send(compareGradePaths(data.profile,p,costs,Math.max(0,Number(input.budgetHours)||0)));return}
-      if(path==='/tasks'&&method==='POST'){send((await change(data=>{if(input.schedule!==undefined&&!['floating','scheduled'].includes(input.schedule)||input.locked!==undefined&&typeof input.locked!=='boolean')reject('任務安排或鎖定格式無效');if(!String(input.title??'自行溫習').trim())reject('請填寫任務名稱');const task:Task={id:crypto.randomUUID(),date:input.date,start:input.schedule==='floating'?'':input.start,schedule:input.schedule==='floating'?'floating':'scheduled',minutes:Number(input.minutes),title:String(input.title??'自行溫習').slice(0,120),subjectId:input.subjectId??'all',topicId:input.topicId,kind:['study','practice','review'].includes(input.kind)?input.kind:'study',status:'pending',locked:input.locked===true,reason:'學生自行安排'};const error=validateTask(task,data);if(error)reject(error,409,'SCHEDULE_CONFLICT');data.tasks.push(task);return task})),201);return}
+      if(path==='/tasks'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{if(input.schedule!==undefined&&!['floating','scheduled'].includes(input.schedule)||input.locked!==undefined&&typeof input.locked!=='boolean')reject('任務安排或鎖定格式無效');if(!String(input.title??'自行溫習').trim())reject('請填寫任務名稱');const task:Task={id:crypto.randomUUID(),date:input.date,start:input.schedule==='floating'?'':input.start,schedule:input.schedule==='floating'?'floating':'scheduled',minutes:Number(input.minutes),title:String(input.title??'自行溫習').slice(0,120),subjectId:input.subjectId??'all',topicId:input.topicId,kind:['study','practice','review'].includes(input.kind)?input.kind:'study',status:'pending',locked:input.locked===true,reason:'學生自行安排'};const error=validateTask(task,data);if(error)reject(error,409,'SCHEDULE_CONFLICT');data.tasks.push(task);return task})),201);return}
       const taskMatch=path.match(/^\/tasks\/([^/]+)$/);
-      if(taskMatch&&method==='PATCH'){if(input.moveFrom!==undefined)await billing.requireFeature(identity,'calendar-advanced');send((await change(data=>{const t=data.tasks.find(t=>t.id===taskMatch[1])??reject('任務不存在',404);if(t.kind==='exam')reject('考試事件不可修改',409);const allowed=['schedule','date','start','minutes','title','status','locked','subjectId','kind','moveFrom'];if(input.moveFrom!==undefined){if(Object.keys(input).some(k=>!['date','start','moveFrom'].includes(k)))reject('移動資料無效，請重新整理後再試');const moveError=calendarMoveIssue(t,input.moveFrom,{date:input.date,start:input.start},data);if(moveError)reject(moveError,409,'SCHEDULE_CONFLICT')} if(Object.keys(input).some(k=>!allowed.includes(k)))reject('不可修改此任務欄位');if(input.status&&!['pending','done','skipped'].includes(input.status)||input.locked!==undefined&&typeof input.locked!=='boolean')reject('任務狀態無效');if(input.kind&&!['study','practice','review'].includes(input.kind)||input.subjectId&&!['all',...catalog.subjects.map(s=>s.id)].includes(input.subjectId))reject('活動學科或類型無效');if(input.schedule!==undefined&&!['floating','scheduled'].includes(input.schedule))reject('安排狀態無效');const {moveFrom:_moveFrom,...updates}=input;const next={...t,...updates};if(next.schedule==='floating')next.start='';if(input.subjectId&&input.subjectId!==t.subjectId){next.topicId=undefined;next.skillId=undefined}if(next.minutes)next.minutes=Number(next.minutes);const err=validateTask(next,data);if(err)reject(err,409,'SCHEDULE_CONFLICT');if(input.status==='done'&&t.status!=='done'&&t.topicId)recordLearning(data,t.topicId,t.title,'lesson',t.minutes,'/calendar');Object.assign(t,next);return t})));return}
-      if(path==='/notes'&&method==='POST'){send((await change(data=>{if(!String(input.body??'').trim())reject('請先輸入重點');const old=input.id?data.notes.find(n=>n.id===input.id):null;const note={id:old?.id??crypto.randomUUID(),title:String(input.title??'我的筆記').slice(0,100),body:String(input.body).slice(0,20000),topicId:input.topicId,date:data.profile.date};if(old)Object.assign(old,note);else data.notes.unshift(note);return note})),201);return}
-      if(path.startsWith('/notes/')&&method==='DELETE'){send((await change(data=>{data.notes=data.notes.filter(n=>n.id!==path.split('/')[2]);return {ok:true}})));return}
-      if(path.startsWith('/bookmarks/')&&method==='POST'){send((await change(data=>{const id=path.split('/')[2];if(!catalog.resources.some(r=>r.id===id))reject('資源不存在',404);data.bookmarks=data.bookmarks.includes(id)?data.bookmarks.filter(x=>x!==id):[...data.bookmarks,id];return data.bookmarks})));return}
-      if(path==='/resource-clicks'&&method==='POST'){send((await change(data=>{if(!catalog.resources.some(r=>r.id===input.id))reject('資源不存在',404);data.resourceClicks[input.id]=(data.resourceClicks[input.id]??0)+1;return {ok:true}})));return}
-      if(path==='/notifications/read'&&method==='POST'){send((await change(data=>{data.notificationsRead=true;return {ok:true}})));return}
+      if(taskMatch&&method==='PATCH'){if(input.moveFrom!==undefined)await billing.requireFeature(identity,'calendar-advanced');send((await mutateStudentState(store, identity.id, data=>{const t=data.tasks.find(t=>t.id===taskMatch[1])??reject('任務不存在',404);if(t.kind==='exam')reject('考試事件不可修改',409);const allowed=['schedule','date','start','minutes','title','status','locked','subjectId','kind','moveFrom'];if(input.moveFrom!==undefined){if(Object.keys(input).some(k=>!['date','start','moveFrom'].includes(k)))reject('移動資料無效，請重新整理後再試');const moveError=calendarMoveIssue(t,input.moveFrom,{date:input.date,start:input.start},data);if(moveError)reject(moveError,409,'SCHEDULE_CONFLICT')} if(Object.keys(input).some(k=>!allowed.includes(k)))reject('不可修改此任務欄位');if(input.status&&!['pending','done','skipped'].includes(input.status)||input.locked!==undefined&&typeof input.locked!=='boolean')reject('任務狀態無效');if(input.kind&&!['study','practice','review'].includes(input.kind)||input.subjectId&&!['all',...catalog.subjects.map(s=>s.id)].includes(input.subjectId))reject('活動學科或類型無效');if(input.schedule!==undefined&&!['floating','scheduled'].includes(input.schedule))reject('安排狀態無效');const {moveFrom:_moveFrom,...updates}=input;const next={...t,...updates};if(next.schedule==='floating')next.start='';if(input.subjectId&&input.subjectId!==t.subjectId){next.topicId=undefined;next.skillId=undefined}if(next.minutes)next.minutes=Number(next.minutes);const err=validateTask(next,data);if(err)reject(err,409,'SCHEDULE_CONFLICT');if(input.status==='done'&&t.status!=='done'&&t.topicId)recordLearning(data,t.topicId,t.title,'lesson',t.minutes,'/calendar');Object.assign(t,next);return t})));return}
+      if(path==='/notes'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{if(!String(input.body??'').trim())reject('請先輸入重點');const old=input.id?data.notes.find(n=>n.id===input.id):null;const note={id:old?.id??crypto.randomUUID(),title:String(input.title??'我的筆記').slice(0,100),body:String(input.body).slice(0,20000),topicId:input.topicId,date:data.profile.date};if(old)Object.assign(old,note);else data.notes.unshift(note);return note})),201);return}
+      if(path.startsWith('/notes/')&&method==='DELETE'){send((await mutateStudentState(store, identity.id, data=>{data.notes=data.notes.filter(n=>n.id!==path.split('/')[2]);return {ok:true}})));return}
+      if(path.startsWith('/bookmarks/')&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{const id=path.split('/')[2];if(!catalog.resources.some(r=>r.id===id))reject('資源不存在',404);data.bookmarks=data.bookmarks.includes(id)?data.bookmarks.filter(x=>x!==id):[...data.bookmarks,id];return data.bookmarks})));return}
+      if(path==='/resource-clicks'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{if(!catalog.resources.some(r=>r.id===input.id))reject('資源不存在',404);data.resourceClicks[input.id]=(data.resourceClicks[input.id]??0)+1;return {ok:true}})));return}
+      if(path==='/notifications/read'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{data.notificationsRead=true;return {ok:true}})));return}
       if(path==='/attachments/upload'&&method==='POST'){
         const type=String(req.headers['content-type']??'').split(';')[0];if(!/^image\/(png|jpeg|webp)$|^audio\/(webm|mp4|mpeg|wav|x-wav|ogg)$/.test(type))reject('請上傳 PNG／JPEG／WebP 圖片或支援的音訊');
         const bytes=await bodyLimit(req,20*1024*1024);if(!bytes.length)reject('附件為空');const id=crypto.randomUUID(),name=decodeURIComponent(String(req.headers['x-file-name']??'附件')).slice(0,120);
-        const attachment=(await store.transaction(async ()=>{const data=(await store.state(identity.id));await store.putFile(id,identity.id,name,type,bytes);const file={id,name,type,size:bytes.length};data.attachments.push(file);(await store.save(identity.id,data));return file}));send(attachment,201);return;
+        const attachment = await mutateStudentState(store, identity.id, async data => {
+          await store.putFile(id, identity.id, name, type, bytes);
+          const file = { id, name, type, size: bytes.length };
+          data.attachments.push(file);
+          return file;
+        });
+        send(attachment, 201);
+        return;
       }
       if(path.startsWith('/attachments/')&&method==='GET'){const file=(await store.db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(path.split('/')[2],identity.id)) as any;if(!file)reject('附件不存在',404);res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'});res.end(file.data);return}
 
-      if(path==='/chats'&&method==='POST'){const p=(packs.find(p=>p.topicId===input.topicId)??coaching.find(p=>p.topicId===input.topicId))??reject('此單元未發布',422);const tutor=input.tutorId===undefined?undefined:await resolveTutorForNewChat(store,input.tutorId,p.topicId,identity.id);const created=await change(data=>{const previous=input.sourceChatId?data.chats.find(c=>c.id===input.sourceChatId&&c.topicId===p.topicId)??reject('找不到原對話',404):undefined;const chat={id:crypto.randomUUID(),title:String(input.title??p.title).slice(0,100),subjectId:p.subjectId,topicId:p.topicId,mode:input.mode??'explain',year:data.profile.year,teachingLanguage:data.profile.teachingLanguage,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[],...(tutor?{tutor,teaching:previous?.teaching??teachingState(data.profile,p.topicId),documents:[]}:{} )};data.chats.unshift(chat);return chat});if(tutor?.kind==='partner'&&tutor.partnerTutorId)await recordPlaybookEvent(store,{playbookId:tutor.id,version:tutor.version,partnerTutorId:tutor.partnerTutorId,topicId:p.topicId,kind:'chat_start'}).catch(()=>{});send(created,201);return}
+      if(path==='/chats'&&method==='POST'){
+        const packs = await getPacks();
+        const p=(packs.find(p=>p.topicId===input.topicId)??coaching.find(p=>p.topicId===input.topicId))??reject('此單元未發布',422);const tutor=input.tutorId===undefined?undefined:await resolveTutorForNewChat(store,input.tutorId,p.topicId,identity.id);const created=await mutateStudentState(store, identity.id, data=>{const previous=input.sourceChatId?data.chats.find(c=>c.id===input.sourceChatId&&c.topicId===p.topicId)??reject('找不到原對話',404):undefined;const chat={id:crypto.randomUUID(),title:String(input.title??p.title).slice(0,100),subjectId:p.subjectId,topicId:p.topicId,mode:input.mode??'explain',year:data.profile.year,teachingLanguage:data.profile.teachingLanguage,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[],...(tutor?{tutor,teaching:previous?.teaching??teachingState(data.profile,p.topicId),documents:[]}:{} )};data.chats.unshift(chat);return chat});if(tutor?.kind==='partner'&&tutor.partnerTutorId)await recordPlaybookEvent(store,{playbookId:tutor.id,version:tutor.version,partnerTutorId:tutor.partnerTutorId,topicId:p.topicId,kind:'chat_start'}).catch(()=>{});send(created,201);return}
       const memoryMatch=path.match(/^\/tutor-memory\/([^/]+)$/);
-      if(memoryMatch&&method==='PUT'){send(await change(data=>{const record=data.tutorMemory?.records.find(r=>r.id===memoryMatch[1])??reject('找不到學習記錄',404);if(typeof input.confirmed!=='boolean')reject('請確認學習記錄');record.confirmed=input.confirmed;const term=data.pendingTutorTerms?.[record.id];if(term){data.tutorMemory!.terms=data.tutorMemory!.terms.filter(t=>t.recordId!==record.id);if(record.confirmed)data.tutorMemory!.terms.push(term)}return {ok:true}}));return}
+      if(memoryMatch&&method==='PUT'){send(await mutateStudentState(store, identity.id, data=>{const record=data.tutorMemory?.records.find(r=>r.id===memoryMatch[1])??reject('找不到學習記錄',404);if(typeof input.confirmed!=='boolean')reject('請確認學習記錄');record.confirmed=input.confirmed;const term=data.pendingTutorTerms?.[record.id];if(term){data.tutorMemory!.terms=data.tutorMemory!.terms.filter(t=>t.recordId!==record.id);if(record.confirmed)data.tutorMemory!.terms.push(term)}return {ok:true}}));return}
       const teachingMatch=path.match(/^\/chats\/([^/]+)\/teaching$/);
-      if(teachingMatch&&method==='PATCH'){send(await change(data=>{const c=data.chats.find(c=>c.id===teachingMatch[1])??reject('對話不存在',404);if(!c.tutor)reject('請為新對話選擇導師',422);if(c.messages.some(m=>m.status==='streaming'))reject('請在回覆完成後更新學習設定',409);c.teaching??=teachingState(data.profile,c.topicId);for(const field of ['mission','success','constraints','outOfScope','preferences'] as const)if(input[field]!==undefined){if(typeof input[field]!=='string'||input[field].length>1200)reject('學習設定過長');c.teaching[field]=input[field].trim()}return c}));return}
+      if(teachingMatch&&method==='PATCH'){send(await mutateStudentState(store, identity.id, data=>{const c=data.chats.find(c=>c.id===teachingMatch[1])??reject('對話不存在',404);if(!c.tutor)reject('請為新對話選擇導師',422);if(c.messages.some(m=>m.status==='streaming'))reject('請在回覆完成後更新學習設定',409);c.teaching??=teachingState(data.profile,c.topicId);for(const field of ['mission','success','constraints','outOfScope','preferences'] as const)if(input[field]!==undefined){if(typeof input[field]!=='string'||input[field].length>1200)reject('學習設定過長');c.teaching[field]=input[field].trim()}return c}));return}
       const docMatch=path.match(/^\/chats\/([^/]+)\/documents\/([^/]+)(?:\/(render))?$/);
       if(docMatch&&(method==='GET'||method==='POST'&&docMatch[3]==='render')){
        const c=(await store.state(identity.id)).chats.find(c=>c.id===docMatch[1])??reject('對話不存在',404);const doc=await readDocument(store,identity.id,c,docMatch[2]);
@@ -305,14 +420,14 @@ export function createPilot(options:Options={}){
        const file=await store.db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(doc.meta.id,identity.id);if(!file)reject('課件檔案暫時無法讀取，請重新排版',404,'DOCUMENT_RENDER_REQUIRED');res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});res.end(file.data);return;
       }
       const retryChat=path.match(/^\/chats\/([^/]+)\/messages\/([^/]+)\/retry$/);
-      if(retryChat&&method==='POST'){await chats.send(identity,retryChat[1],input,[...packs,...coaching],res,retryChat[2]);return}
+      if(retryChat&&method==='POST'){await chats.send(identity,retryChat[1],input,[...await getPacks(),...coaching],res,retryChat[2]);return}
       const chatMatch=path.match(/^\/chats\/([^/]+)(?:\/(messages|stop|save-summary))?$/);
       if(chatMatch){const [,id,action]=chatMatch;const findChat=(data:StudentState)=>data.chats.find(c=>c.id===id)??reject('對話不存在',404);
         if(method==='DELETE'&&!action){await chats.remove(identity.id,id);send({ok:true});return}
-        if(method==='PATCH'&&!action){send((await change(data=>{const c=findChat(data);if(!String(input.title??'').trim())reject('請輸入標題');c.title=String(input.title).slice(0,100);return c})));return}
+        if(method==='PATCH'&&!action){send((await mutateStudentState(store, identity.id, data=>{const c=findChat(data);if(!String(input.title??'').trim())reject('請輸入標題');c.title=String(input.title).slice(0,100);return c})));return}
         if(action==='stop'&&method==='POST'){send(await chats.stop(identity.id,id));return}
-        if(action==='save-summary'&&method==='POST'){send((await change(data=>{const c=findChat(data);if(!c.messages.some(m=>m.role==='assistant'&&m.status==='complete'))reject('請先完成一輪對話');if(!data.events.some(e=>e.sourceUrl===`/learn/${id}`&&e.date===data.profile.date))recordLearning(data,c.topicId,c.title,'chat',10,`/learn/${id}`);return {ok:true}})));return}
-        if(action==='messages'&&method==='POST'){await chats.send(identity,id,input,[...packs,...coaching],res);return}
+        if(action==='save-summary'&&method==='POST'){send((await mutateStudentState(store, identity.id, data=>{const c=findChat(data);if(!c.messages.some(m=>m.role==='assistant'&&m.status==='complete'))reject('請先完成一輪對話');if(!data.events.some(e=>e.sourceUrl===`/learn/${id}`&&e.date===data.profile.date))recordLearning(data,c.topicId,c.title,'chat',10,`/learn/${id}`);return {ok:true}})));return}
+        if(action==='messages'&&method==='POST'){await chats.send(identity,id,input,[...await getPacks(),...coaching],res);return}
         if(method==='GET'&&!action){send(await chats.read(identity.id,id));return}
 
       }
