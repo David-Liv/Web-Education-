@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import chineseGuide from '../../docs/user-guide.md?raw';
 import englishGuide from '../../docs/user-guide.en.md?raw';
-import { apiUrl, realMode } from '../api/client';
+import { realMode } from '../api/client';
+import { downloadApiFile, saveTextFile } from '../platform/files';
 import { Badge, Icon, Modal, PageHeading } from '../components';
 import { GuideStepCarousel, renderGuideBlocks } from '../GuideCarousel';
 import {
@@ -61,7 +62,7 @@ export function GuideContent({
   const [previewPlan, setPreviewPlan] = useState<GuidePreviewPlan>('actual');
   const [lockedModal, setLockedModal] = useState<GuideSection | null>(null);
   const [zoomImage, setZoomImage] = useState<{ alt: string; src: string } | null>(null);
-  const [download, setDownload] = useState('');
+  const { toast } = useApp();
 
   const parsed = useMemo(() => parseGuideMarkdown(guide), [guide]);
   const isStaff = !admin && realMode && (role === 'developer' || role === 'reviewer');
@@ -87,11 +88,24 @@ export function GuideContent({
     [admin, guide, parsed, unlockedIds]
   );
 
-  useEffect(() => {
-    const url = URL.createObjectURL(new Blob([downloadSource], { type: 'text/markdown;charset=utf-8' }));
-    setDownload(url);
-    return () => URL.revokeObjectURL(url);
-  }, [downloadSource]);
+  async function handleDownload() {
+    try {
+      if (admin) {
+        await downloadApiFile(
+          `/admin/guide?lang=${english ? 'en' : 'zh-HK'}&download=1`,
+          english ? 'HOKSE-Admin-Guide-English.md' : 'HOKSE-管理員指南-中文.md',
+        );
+      } else {
+        await saveTextFile(
+          english ? 'HOKSE-User-Guide-English.md' : 'HOKSE-使用指南-中文.md',
+          downloadSource,
+          'text/markdown;charset=utf-8',
+        );
+      }
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  }
 
   const lockedCount = parsed.sections.length - unlockedSections.length;
   const groupedToc = !admin && parsed.hasGroups;
@@ -146,7 +160,7 @@ export function GuideContent({
                 type="button"
                 className={!english ? 'active' : ''}
                 aria-pressed={!english}
-                onClick={() => { if (english) { setDownload(''); onLanguageChange(false); } }}
+                onClick={() => { if (english) onLanguageChange(false); }}
               >
                 中文
               </button>
@@ -154,23 +168,15 @@ export function GuideContent({
                 type="button"
                 className={english ? 'active' : ''}
                 aria-pressed={english}
-                onClick={() => { if (!english) { setDownload(''); onLanguageChange(true); } }}
+                onClick={() => { if (!english) onLanguageChange(true); }}
               >
                 English
               </button>
             </div>
-            <a
-              className="btn secondary"
-              href={admin ? apiUrl(`/admin/guide?lang=${english ? 'en' : 'zh-HK'}&download=1`) : download || undefined}
-              download={
-                admin
-                  ? (english ? 'HOKSE-Admin-Guide-English.md' : 'HOKSE-管理員指南-中文.md')
-                  : (english ? 'HOKSE-User-Guide-English.md' : 'HOKSE-使用指南-中文.md')
-              }
-            >
+            <button type="button" className="btn secondary" onClick={() => void handleDownload()}>
               <Icon name="arrowDown" size={16} />
               {english ? 'Download guide' : '下載指南'}
-            </a>
+            </button>
           </>
         }
       />

@@ -15,7 +15,11 @@ import { newState } from './store.ts';
 
 const password='fixture-password-123';
 const app=createPilot({database:':memory:',databaseUrl:process.env.HOKSE_CHECK_DATABASE_URL,encryptionKey:process.env.HOKSE_CHECK_ENCRYPTION_KEY});let base='',admin='',reviewer='';
-async function call(path:string,cookie='',method='GET',body?:unknown){const r=await fetch(base+'/api/v1'+path,{method,headers:{'X-Hokse-Client':'1','X-Hokse-Request-ID':crypto.randomUUID(),...(cookie?{Cookie:cookie}:{}),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const data=await r.json();return {status:r.status,data,cookie:r.headers.get('set-cookie')?.split(';')[0]??''}}
+async function call(path:string,cookie='',method='GET',body?:unknown,headers:Record<string,string>={}){
+  const r=await fetch(base+'/api/v1'+path,{method,headers:{'X-Hokse-Client':'1','X-Hokse-Request-ID':crypto.randomUUID(),...(cookie?{Cookie:cookie}:{}),...(body?{'Content-Type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});
+  const data=await r.json();
+  return {status:r.status,data,headers:r.headers,cookie:r.headers.get('set-cookie')?.split(';')[0]??''};
+}
 async function student(){const username='s'+crypto.randomUUID().slice(0,8);const r=await call('/admin/users',admin,'POST',{username,name:'測試學生',password,role:'student'});assert.equal(r.status,201);const login=await call('/auth/login','','POST',{username,password});assert.equal(login.status,200);return {cookie:login.cookie,id:r.data.id}}
 async function quiz(cookie:string,input:any={}){const r=await call('/quizzes',cookie,'POST',{subjectId:'maths',topicIds:['maths-quadratic'],kind:'diagnostic',count:5,...input});assert.equal(r.status,201,JSON.stringify(r.data));return r.data}
 async function answersFor(q:any,correct=true){const original=(await app.store.packs()).flatMap(p=>p.questions);return Object.fromEntries(q.questions.map((item:any)=>[item.id,{value:correct?original.find(x=>x.id===item.id)!.answer:'999999',hinted:false}]))}
@@ -26,6 +30,84 @@ test.before(async()=>{
   reviewer=(await call('/auth/login','','POST',{username:'reviewer',password})).cookie;
 });
 test.after(async()=>{await app.close()});
+
+test('web sessions remain HttpOnly and Bearer sessions take precedence over cookies and revoke independently',async()=>{
+  const credentials={username:'developer',password};
+  const web=await call('/auth/login','','POST',credentials);
+  assert.equal(web.status,200);
+  assert.match(web.headers.get('set-cookie')??'',/^hokse_session=.+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=604800/);
+  assert.ok(!('sessionToken' in web.data));
+  assert.equal((await call('/bootstrap',web.cookie)).status,200);
+
+  const login=await call('/auth/login','','POST',credentials,{'X-Hokse-Auth-Mode':'bearer'});
+  assert.equal(login.status,200);
+  assert.equal(login.headers.get('set-cookie'),null);
+  assert.ok(typeof login.data.sessionToken==='string'&&login.data.sessionToken.length>0);
+  const headers={Authorization:'Bearer '+login.data.sessionToken};
+  assert.equal((await call('/bootstrap','','GET',undefined,headers)).status,200);
+  const guide=await fetch(base+'/api/v1/admin/guide?download=1',{headers});
+  assert.equal(guide.status,200);
+  assert.match(guide.headers.get('content-disposition')??'',/attachment/);
+  assert.ok((await guide.text()).length>0);
+  for(const Authorization of ['Bearer bad-token','Bearer','Basic invalid','Bearer bad token']){
+    assert.equal((await call('/bootstrap',web.cookie,'GET',undefined,{Authorization})).status,401);
+  }
+  const logout=await call('/auth/logout','','POST',undefined,headers);
+  assert.equal(logout.status,200);
+  assert.equal(logout.headers.get('set-cookie'),null);
+  assert.equal((await call('/bootstrap','','GET',undefined,headers)).status,401);
+  assert.equal((await call('/bootstrap',web.cookie)).status,200);
+  const webLogout=await call('/auth/logout',web.cookie,'POST');
+  assert.match(webLogout.headers.get('set-cookie')??'',/Max-Age=0/);
+});
+
+test('CORS preflight and Bearer requests allow only listed origins without credentials',async()=>{
+  const pilot=createPilot({database:':memory:',allowedOrigins:['capacitor://localhost','tauri://localhost','*']});
+  const url=`http://127.0.0.1:${await pilot.listen(0)}/api/v1`;
+  try{
+    const body=JSON.stringify({username:'developer',password});
+    const client={'X-Hokse-Client':'1','X-Hokse-Auth-Mode':'bearer','Content-Type':'application/json'};
+    const setup=await fetch(url+'/auth/setup',{method:'POST',headers:client,body});
+    assert.equal(setup.status,200);
+    assert.equal(setup.headers.get('set-cookie'),null);
+    assert.ok((await setup.json()).sessionToken);
+
+    const preflight=await fetch(url+'/auth/login',{method:'OPTIONS',headers:{Origin:'capacitor://localhost','Access-Control-Request-Method':'POST'}});
+    assert.equal(preflight.status,204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'),'capacitor://localhost');
+    assert.equal(preflight.headers.get('vary'),'Origin');
+    assert.equal(preflight.headers.get('access-control-expose-headers'),'Content-Disposition');
+    assert.equal(preflight.headers.get('access-control-allow-methods'),'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    assert.equal(preflight.headers.get('access-control-allow-headers'),'Authorization, Content-Type, X-Hokse-Client, X-Hokse-Auth-Mode, X-Hokse-Request-ID, X-File-Name');
+    assert.equal(preflight.headers.get('access-control-max-age'),'600');
+    assert.equal(preflight.headers.get('access-control-allow-credentials'),null);
+
+    const Origin='tauri://localhost';
+    const login=await fetch(url+'/auth/login',{method:'POST',headers:{...client,Origin},body});
+    assert.equal(login.status,200);
+    assert.equal(login.headers.get('access-control-allow-origin'),Origin);
+    assert.equal(login.headers.get('set-cookie'),null);
+    const {sessionToken}=await login.json();
+    assert.ok(sessionToken);
+    for(const path of ['/bootstrap','/admin/guide?download=1']){
+      const response=await fetch(url+path,{headers:{Origin,Authorization:'Bearer '+sessionToken}});
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get('access-control-allow-origin'),Origin);
+      assert.equal(response.headers.get('access-control-allow-credentials'),null);
+      await response.text();
+    }
+    const missingMarker=await fetch(url+'/auth/login',{method:'POST',headers:{Origin},body});
+    assert.equal(missingMarker.status,403);
+    assert.equal(missingMarker.headers.get('access-control-allow-origin'),Origin);
+    assert.equal((await missingMarker.json()).error.code,'ORIGIN');
+    for(const method of ['OPTIONS','POST']){
+      const denied=await fetch(url+'/auth/login',{method,headers:{...client,Origin:'https://evil.example'},body:method==='POST'?body:undefined});
+      assert.equal(denied.status,403);
+      assert.equal((await denied.json()).error.code,'ORIGIN');
+      assert.equal(denied.headers.get('access-control-allow-origin'),null);
+    }
+  }finally{await pilot.close()}
+});
 
 test('guarded calendar moves and Undo preserve duration, validate constraints and reject stale or unowned edits',async()=>{
  const owner=await student(),other=await student();
@@ -228,6 +310,17 @@ test('Google Apps Script email OTP supports passcode/open registration, Gmail ca
     const otp1=codeFromLastMail();
     const reg=await call('/auth/register','','POST',{email:'Student.One+dse@gmail.com',passcode:'DSE2028-CLASS',code:otp1,username:'stu_one',name:'陳同學',password:'student-pass-123'});
     assert.equal(reg.status,201);assert.equal(reg.data.role,'student');assert.ok(reg.cookie);
+    assert.match(reg.headers.get('set-cookie')??'',/HttpOnly; SameSite=Strict/);
+    assert.ok(!('sessionToken' in reg.data));
+
+    const native={email:'native.student@outlook.com',passcode:'DSE2028-CLASS'};
+    assert.equal((await call('/auth/register/code','','POST',native)).status,200);
+    const registered=await call('/auth/register','','POST',{...native,code:codeFromLastMail(),username:'native_student',name:'李同學',password},{'X-Hokse-Auth-Mode':'bearer'});
+    assert.equal(registered.status,201);
+    assert.equal(registered.data.email,native.email);
+    assert.ok(registered.data.sessionToken);
+    assert.equal(registered.headers.get('set-cookie'),null);
+    assert.equal((await call('/bootstrap','','GET',undefined,{Authorization:'Bearer '+registered.data.sessionToken})).status,200);
 
     assert.equal((await call('/auth/register/code','','POST',{email:'studentone+another@googlemail.com',passcode:'DSE2028-CLASS'})).status,409);
 

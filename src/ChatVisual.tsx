@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { VisualSpec, ChartSpec, PlotSpec, GeometrySpec, DiagramSpec, CircuitSpec, CircuitElement } from './chat-content';
+import { saveBlob } from './platform/files';
 import { samplePlot } from './chat-math';
 import { ui, useInterfaceLanguage } from './i18n';
 
@@ -69,10 +70,15 @@ function Drawing({v}:{v:VisualSpec}){return v.kind==='chart'?<Chart v={v}/>:v.ki
 function Zoom({title,children,onClose}:{title:string;children:ReactNode;onClose:()=>void}){const ref=useRef<HTMLDialogElement>(null);useEffect(()=>{const d=ref.current!;d.showModal();return()=>d.close()},[]);return <dialog className="modal chat-visual-dialog" ref={ref} onCancel={e=>{e.preventDefault();onClose()}}><header className="modal-header"><h2>{title}</h2><button className="btn secondary" onClick={onClose}>{ui('關閉')}</button></header><div className="modal-body">{children}</div></dialog>}
 export function ChatVisual({value:v}:{value:VisualSpec}){
  useInterfaceLanguage();const ref=useRef<HTMLDivElement>(null),[zoom,setZoom]=useState(false),[error,setError]=useState('');
- async function download(png=false){let url='';try{const svg=ref.current?.querySelector('svg');if(!svg)return;const clone=svg.cloneNode(true) as SVGSVGElement;clone.setAttribute('xmlns','http://www.w3.org/2000/svg');clone.querySelectorAll('text').forEach(t=>{t.setAttribute('font-family','Arial, sans-serif');if(!t.hasAttribute('fill'))t.setAttribute('fill','#344d3b');if(!t.hasAttribute('font-size'))t.setAttribute('font-size','12')});
+ async function download(png=false){try{const svg=ref.current?.querySelector('svg');if(!svg)return;const clone=svg.cloneNode(true) as SVGSVGElement;clone.setAttribute('xmlns','http://www.w3.org/2000/svg');clone.querySelectorAll('text').forEach(t=>{t.setAttribute('font-family','Arial, sans-serif');if(!t.hasAttribute('fill'))t.setAttribute('fill','#344d3b');if(!t.hasAttribute('font-size'))t.setAttribute('font-size','12')});
  const data=new XMLSerializer().serializeToString(clone),blob=new Blob([data],{type:'image/svg+xml;charset=utf-8'});let output=blob;
- if(png){url=URL.createObjectURL(blob);const image=new Image();await new Promise<void>((resolve,reject)=>{image.onload=()=>resolve();image.onerror=()=>reject(new Error('Image export failed'));image.src=url});const vb=svg.viewBox.baseVal,scale=Math.min(2,2048/Math.max(vb.width,vb.height)),canvas=document.createElement('canvas');canvas.width=Math.round(vb.width*scale);canvas.height=Math.round(vb.height*scale);const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas unavailable');ctx.fillStyle='#f7faf8';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);output=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Export failed')),'image/png'));URL.revokeObjectURL(url)}
- url=URL.createObjectURL(output);const link=document.createElement('a');link.href=url;link.download=`HOKSE-${v.kind}.${png?'png':'svg'}`;link.click();setError('');setTimeout(()=>URL.revokeObjectURL(link.href),1000);
- }catch{if(url)URL.revokeObjectURL(url);setError(ui('暫時無法下載，請使用另一種格式。'))}}
+ if(png){
+  const url=URL.createObjectURL(blob);
+  try{
+   const image=new Image();await new Promise<void>((resolve,reject)=>{image.onload=()=>resolve();image.onerror=()=>reject(new Error('Image export failed'));image.src=url});const vb=svg.viewBox.baseVal,scale=Math.min(2,2048/Math.max(vb.width,vb.height)),canvas=document.createElement('canvas');canvas.width=Math.round(vb.width*scale);canvas.height=Math.round(vb.height*scale);const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas unavailable');ctx.fillStyle='#f7faf8';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);output=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Export failed')),'image/png'));
+  }finally{URL.revokeObjectURL(url)}
+ }
+ await saveBlob(output, `HOKSE-${v.kind}.${png ? 'png' : 'svg'}`);setError('');
+ }catch{setError(ui('暫時無法下載，請使用另一種格式。'))}}
  return <figure className="chat-visual" ref={ref}><header><strong>{v.title}</strong><div><button type="button" onClick={()=>setZoom(true)}>{ui('放大')}</button><button type="button" onClick={()=>void download()} aria-label={ui('下載 {0} SVG',[v.title])}>SVG</button><button type="button" onClick={()=>void download(true)} aria-label={ui('下載 {0} PNG',[v.title])}>PNG</button></div></header><Drawing v={v}/>{v.caption&&<figcaption>{v.caption}</figcaption>}{error&&<p role="status">{error}</p>}{zoom&&<Zoom title={v.title} onClose={()=>setZoom(false)}><Drawing v={v}/></Zoom>}</figure>;
 }

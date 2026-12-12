@@ -39,11 +39,14 @@ import {renderLessonPdf} from './lesson-pdf.ts';
 import {factorisationCoachingPack} from '../src/data/factorisation-guide.ts';
 import {sanitizeCalculatorState} from '../src/calculator-types.ts';
 
-interface Options { databaseUrl?:string; encryptionKey?:string; database?:string; staticDir?:string; allowSetup?:boolean; secureCookie?:boolean; origin?:string }
+interface Options { databaseUrl?:string; encryptionKey?:string; database?:string; staticDir?:string; allowSetup?:boolean; secureCookie?:boolean; origin?:string; allowedOrigins?:string[] }
 const MIME:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.csv':'text/csv; charset=utf-8','.svg':'image/svg+xml','.wav':'audio/wav','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf'};
 const validRoles=['student','reviewer','developer'];
 
 export function createPilot(options:Options={}){
+  const allowedOriginSet=new Set((options.allowedOrigins??[])
+    .map(origin=>origin.trim().replace(/\/+$/,''))
+    .filter(origin=>origin.includes('://')&&!origin.includes('*')));
   const store=new Store(options.database??resolve('.data/pilot.sqlite'),{databaseUrl:options.databaseUrl,encryptionKey:options.encryptionKey});
   const billing=new Billing(store);
   const chats=new ChatService(store,billing,options.origin);
@@ -85,15 +88,41 @@ export function createPilot(options:Options={}){
         if(asset.bytes.length>1024&&/text\/|javascript|json|svg/.test(type)&&/\bgzip\b/.test(req.headers['accept-encoding']??'')){asset.gzip??=gzipSync(asset.bytes);bytes=asset.gzip;headers['Content-Encoding']='gzip'}
         headers['Content-Length']=String(bytes.length);res.writeHead(200,headers);res.end(method==='HEAD'?undefined:bytes);return;
       }
+      const sameOrigin=(options.origin??`${options.secureCookie?'https':'http'}://${req.headers.host}`).replace(/\/+$/,'');
+      const reqOrigin=typeof req.headers.origin==='string'?req.headers.origin.trim().replace(/\/+$/,''):'';
+      const isAllowedCrossOrigin=Boolean(reqOrigin&&allowedOriginSet.has(reqOrigin));
+      const isOriginAllowed=!reqOrigin||reqOrigin===sameOrigin||isAllowedCrossOrigin;
+      if(isAllowedCrossOrigin){
+        res.setHeader('Access-Control-Allow-Origin',reqOrigin);
+        res.setHeader('Vary','Origin');
+        res.setHeader('Access-Control-Allow-Methods','GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type, X-Hokse-Client, X-Hokse-Auth-Mode, X-Hokse-Request-ID, X-File-Name');
+        res.setHeader('Access-Control-Expose-Headers','Content-Disposition');
+        res.setHeader('Access-Control-Max-Age','600');
+      }
       if(method!=='GET'){
-        const origin=options.origin??`${options.secureCookie?'https':'http'}://${req.headers.host}`;
-        if(req.headers.origin&&req.headers.origin!==origin)reject('請從本網站提交操作',403,'ORIGIN');
+        if(reqOrigin&&!isOriginAllowed)reject('請從本網站提交操作',403,'ORIGIN');
+        if(method==='OPTIONS'){res.writeHead(204);res.end();return}
         if(req.headers['x-hokse-client']!=='1')reject('缺少網站請求標記',403,'ORIGIN');
       }
       const input=method==='GET'||method==='DELETE'?{}:(path==='/attachments/upload'||path==='/forum/images')?{}:await (async()=>{const raw=await bodyLimit(req,path==='/admin/playbooks/transcribe'||path==='/partner/transcribe'?25*1024*1024:3*1024*1024);if(!raw.length)return {};try{return JSON.parse(raw.toString())}catch{reject('請提供有效 JSON')}})();
-      const token=(req.headers.cookie??'').split(';').map(c=>c.trim()).find(c=>c.startsWith('hokse_session='))?.slice(14)??'';
+      const authHeader=typeof req.headers.authorization==='string'?req.headers.authorization.trim():'';
+      const hasAuthHeader=authHeader.length>0;
+      const bearerMatch=authHeader.match(/^Bearer\s+(\S+)$/i);
+      const cookieToken=(req.headers.cookie??'').split(';').map(c=>c.trim()).find(c=>c.startsWith('hokse_session='))?.slice(14)??'';
+      const token=hasAuthHeader?(bearerMatch?.[1]??''):cookieToken;
       const identity=(await store.identity(token));
       const cookie=(value:string,maxAge:number)=>res.setHeader('Set-Cookie',`hokse_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${options.secureCookie?'; Secure':''}`);
+      const wantsBearer=String(req.headers['x-hokse-auth-mode']??'').trim().toLowerCase()==='bearer';
+      const issueSession=async(user:Identity,extra?:Record<string,unknown>,status=200)=>{
+        const sessionToken=await store.session(user);
+        if(wantsBearer){
+          send({...user,...extra,sessionToken},status);
+        }else{
+          cookie(sessionToken,604800);
+          send(extra?{...user,...extra}:user,status);
+        }
+      };
       if(path==='/auth/status'&&method==='GET'){send(await publicAuthStatus(store,identity,options.allowSetup));return}
       if((path==='/auth/login'||path==='/auth/setup')&&method==='POST'){
         const username=String(input.username??'').trim().toLowerCase(),password=String(input.password??'');
@@ -109,12 +138,17 @@ export function createPilot(options:Options={}){
         }else user=(await store.authenticate(await resolveLoginUsername(store,username),password));
         if(!user)reject('帳戶或密碼不正確',401,'UNAUTHENTICATED');
         if(input.acceptTermsVersion){await acceptUserTerms(store,user.id,String(input.acceptTermsVersion),typeof input.sharePartnerChats==='boolean'?input.sharePartnerChats:undefined)}
-        attempts.delete(key);cookie((await store.session(user)),604800);send(user);return;
+        attempts.delete(key);await issueSession(user);return;
       }
-      if(await handlePublicAuthMailRoutes(store,path,method,input,req.socket.remoteAddress??'unknown',attempts,cookie,send))return;
+      if(await handlePublicAuthMailRoutes(store,path,method,input,req.socket.remoteAddress??'unknown',attempts,issueSession,send))return;
       if(path==='/forum'||path.startsWith('/forum/')){await ensureForum();await handleForumRoutes(store,forum,billing,identity,path,method,input,url.searchParams,req,res,bodyLimit,send);return}
       if(!identity)reject('請先登入邀請帳戶',401,'UNAUTHENTICATED');
-      if(path==='/auth/logout'&&method==='POST'){(await store.logout(token));cookie('',0);send({ok:true});return}if(await handleAuthedAuthMailRoutes(store,identity,path,method,input,send))return;
+      if(path==='/auth/logout'&&method==='POST'){
+        await store.logout(token);
+        if(!hasAuthHeader||Boolean(cookieToken))cookie('',0);
+        send({ok:true});return;
+      }
+      if(await handleAuthedAuthMailRoutes(store,identity,path,method,input,send))return;
       if(await billingRoutes(billing,identity,path,method,input,url.searchParams,send,res))return;
       {const pbCtrl=new AbortController();res.once('close',()=>{if(!res.writableEnded)pbCtrl.abort()});if(await handlePlaybookRoutes(store,identity,path,method,input,url.searchParams,send,AbortSignal.any([pbCtrl.signal,AbortSignal.timeout(240000)])))return;if(await handlePartnerRoutes(store,identity,path,method,input,send,AbortSignal.any([pbCtrl.signal,AbortSignal.timeout(240000)])))return;}
       const handle=async(send:(data:any,status?:number)=>void)=>{
@@ -144,7 +178,7 @@ export function createPilot(options:Options={}){
         if(method==='GET'){const rows=(await store.db.prepare('SELECT s.body,u.id,u.name FROM students s JOIN users u ON s.user_id=u.id').all()) as any[];const pending=rows.flatMap(row=>{const data:StudentState=JSON.parse(row.body);return data.quizzes.filter(q=>q.submittedAt).flatMap(q=>(q.results??[]).filter(m=>m.state==='pending').map(m=>({userId:row.id,studentName:row.name,quizId:q.id,question:q.snapshot.find(x=>x.id===m.questionId),answer:q.answers[m.questionId],attachmentUrl:q.answers[m.questionId]?.attachmentId?`/api/v1/admin/grading/attachments/${q.answers[m.questionId].attachmentId}`:undefined})))});send(pending);return}
         if(method==='POST'){send((await store.transaction(async ()=>{const data=(await store.state(input.userId)),quiz=quizFor(data,input.quizId),q=quiz.snapshot.find(q=>q.id===input.questionId)??reject('題目不存在',404),mark=quiz.results?.find(m=>m.questionId===q.id);if(!mark||mark.state!=='pending')reject('此題不在待批改狀態',409);if(!Number.isFinite(input.awarded)||input.awarded<0||input.awarded>q.marks||typeof input.criticalPassed!=='boolean'||String(input.feedback??'').trim().length<8||input.awarded===q.marks&&!input.criticalPassed)reject('得分、關鍵條件及回饋無效');mark.awarded=input.awarded;mark.correct=input.awarded===q.marks;mark.explanation=String(input.feedback).slice(0,4000);mark.state='graded';mark.feedbackSource='manual';mark.reviewedBy=identity.id;mark.reviewedAt=new Date().toISOString();const pack=quiz.blueprints?.find(p=>p.topicId===q.topicId)??packs.find(p=>p.topicId===q.topicId);data.evidence.push({id:crypto.randomUUID(),topicId:q.topicId,questionId:q.id,quizId:quiz.id,date:data.profile.date,at:quiz.submittedAt!,awarded:input.awarded,max:q.marks,independent:!!quiz.independence?.[q.id],familyId:q.familyId,skillIds:q.skillIds,requiredSkillIds:pack?.skills.map(s=>s.id),contentVersion:quiz.contentVersions.join(','),ruleVersion:RULE_VERSION,criticalPassed:input.criticalPassed,reviewed:true});for(const id of q.skillIds)data.cycles=updateCycle(data.cycles,id,mark.correct===true,q.id,new Date().toISOString());if(mark.correct===false){data.wrong.push({questionId:q.id,topicId:q.topicId,lastAnswer:quiz.answers[q.id]?.value??'',date:data.profile.date,reason:'待確認',resolved:false});data.errors.push({questionId:q.id,quizId:quiz.id,topicId:q.topicId,skillIds:q.skillIds,observed:'人工評分依據：'+mark.explanation,candidates:[],status:'reviewed',history:[{at:mark.reviewedAt,value:mark.explanation,by:identity.id}]})}quiz.response={skills:packs.filter(p=>quiz.topicIds.includes(p.topicId)).flatMap(p=>p.skills.map(s=>assessSkill(s,data.evidence))),scope:'只涵蓋本次單元技能，不代表整科 DSE 等級',nextStep:true,pausedSkills:data.cycles.filter(c=>c.paused).map(c=>c.skillId)};(await store.save(input.userId,data));return {ok:true,reviewer:identity.name}})));return}
       }
-      if(path.startsWith('/admin/grading/attachments/')&&method==='GET'){role(['developer','reviewer']);const id=path.split('/').at(-1)!;const rows=(await store.db.prepare('SELECT body FROM students').all()) as any[];if(!rows.some(r=>(JSON.parse(r.body) as StudentState).quizzes.some(q=>q.submittedAt&&q.results?.some(m=>m.state==='pending'&&q.answers[m.questionId]?.attachmentId===id))))reject('此附件不屬於待批改作答',404);const file=(await store.db.prepare('SELECT * FROM files WHERE id=?').get(id)) as any;if(!file)reject('附件不存在',404);res.writeHead(200,{'Content-Type':file.type,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'});res.end(file.data);return}
+      if(path.startsWith('/admin/grading/attachments/')&&method==='GET'){role(['developer','reviewer']);const id=path.split('/').at(-1)!;const rows=(await store.db.prepare('SELECT body FROM students').all()) as any[];if(!rows.some(r=>(JSON.parse(r.body) as StudentState).quizzes.some(q=>q.submittedAt&&q.results?.some(m=>m.state==='pending'&&q.answers[m.questionId]?.attachmentId===id))))reject('此附件不屬於待批改作答',404);const file=(await store.db.prepare('SELECT * FROM files WHERE id=?').get(id)) as any;if(!file)reject('附件不存在',404);res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'});res.end(file.data);return}
       if(path==='/admin/content/import'&&method==='POST'){
         role(['developer','reviewer']);let pack:ContentPack;
         try{pack=input.csv?packFromCSV(input.csv,input.metadata):structuredClone(input.pack);if(!pack)reject('缺少內容包');pack.status='draft';pack.reviews=[];pack.professionalVerified=false;delete pack.publishedAt;const errors=validatePack(pack);if(errors.length){send({valid:false,errors});return}}catch(e){reject(`匯入格式無效：${(e as Error).message}`)}

@@ -501,7 +501,7 @@ export async function handlePublicAuthMailRoutes(
   input: any,
   ip: string,
   attempts: Map<string, { n: number; until: number }>,
-  cookie: (value: string, maxAge: number) => void,
+  issueSession: (user: Identity, extra?: Record<string, unknown>, status?: number) => Promise<void>,
   send: (data: unknown, status?: number) => void
 ): Promise<boolean> {
   if (path === '/auth/register/code' && method === 'POST') {
@@ -553,8 +553,7 @@ export async function handlePublicAuthMailRoutes(
       );
     }
     attempts.delete(`${ip}:register:${username}`);
-    cookie(await store.session(user), 604800);
-    send({ ...user, email }, 201);
+    await issueSession(user, { email }, 201);
     return true;
   }
 

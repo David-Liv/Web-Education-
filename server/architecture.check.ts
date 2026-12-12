@@ -283,3 +283,36 @@ test('Harness 护栏 8（防 AI 屎山棘轮）：限制 useEffect 蔓延与 500
       '单个前端文件超过 500 行会导致 AI 上下文稀释与职责混杂。请按“纯核心状态机 (.ts) + 平台适配层 (src/platform/) + 视图组件 (.tsx)”拆分为深模块。',
   });
 });
+
+test('Harness 护栏 9（跨端文件下载与路由适配护栏）', () => {
+  const files = walkSrcImplFiles();
+
+  assertRatchet({
+    name: 'LEGACY_RAW_ROUTER_RATCHET',
+    files,
+    exempt: rel => rel === 'platform/router.tsx',
+    countInFile: content => (content.match(/\b(?:BrowserRouter|HashRouter)\b/g) ?? []).length,
+    baseline: {},
+    remediation:
+      '直接使用 BrowserRouter / HashRouter 会破坏桌面端和手机端 file:// 打包时的路由适配。请统一使用 src/platform/router.tsx 的 AppRouter。',
+  });
+
+  assertRatchet({
+    name: 'LEGACY_RAW_ANCHOR_DOWNLOAD_RATCHET',
+    files,
+    exempt: rel => rel === 'platform/files.ts',
+    countInFile: content => (content.match(/document\.createElement\(\s*['"]a['"]\s*\)/g) ?? []).length,
+    baseline: {},
+    remediation:
+      '临时创建下载链接在 Tauri / Capacitor 原生壳中可能无法保存文件。请使用 src/platform/files.ts 的 saveBlob / saveTextFile / downloadApiFile。',
+  });
+
+  assertRatchet({
+    name: 'LEGACY_DIRECT_API_HREF_RATCHET',
+    files,
+    countInFile: content => (content.match(/href=\{\s*[^}]*\bapiUrl\(/g) ?? []).length,
+    baseline: {},
+    remediation:
+      '原生壳中的 <a href={apiUrl(...)}> 无法携带 Authorization: Bearer 请求头。请使用 src/platform/files.ts 的 downloadApiFile()。',
+  });
+});

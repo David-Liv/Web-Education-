@@ -2,6 +2,8 @@
 // 16 kHz mono WAV (a format multimodal models accept), image downscaling and file download.
 // Audio never touches storage here: it lives in memory until it is sent for transcription.
 
+import { saveTextFile } from './files';
+
 const TARGET_RATE = 16000;
 const RAW_UPLOAD_LIMIT = 14 * 1024 * 1024;
 
@@ -126,14 +128,7 @@ export async function imageFileToPayload(file: File, maxEdge = 1600): Promise<Im
 }
 
 export function downloadTextFile(filename: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  void saveTextFile(filename, text);
 }
 
 export function confirmBeforeLeaving(active: boolean): () => void {

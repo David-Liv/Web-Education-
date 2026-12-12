@@ -134,6 +134,14 @@ pnpm server
 
 遠程試用地址為 `https://web-education.onrender.com`，已通過 HTTPS、帳戶隔離與重啟保存驗收。維護者使用 `.data/cloud-login.md` 的私有網站管理員登入，到邀請帳戶建立學生。完成實際內容復核與模型配置後，再邀請 3–5 名學生試用兩周；目前沒有實際招募、訊息發送或學生試用結果。
 
+## 跨端部署預留變數（2026-12-12）
+
+網頁版預設維持同源 `HttpOnly; SameSite=Strict` Cookie 與 `BrowserRouter`，無須新增任何變數。未來封裝桌面端（Tauri／Electron）或手機端（Capacitor）殼層時，可按需啟用下列可選變數（目前僅完成前後端適配層與自動化測試，尚未進行原生實機封裝驗證）：
+
+- 後端 `HOKSE_ALLOWED_ORIGINS`：逗號分隔的跨源白名單（例如 `capacitor://localhost,tauri://localhost`）；忽略 `*` 通配符，且不開放跨源 Cookie（不發送 `Access-Control-Allow-Credentials`）。
+- 前端 `VITE_AUTH_MODE=bearer`：將認證切換為 `X-Hokse-Auth-Mode: bearer` 與 `Authorization: Bearer` 令牌模式（預設 `cookie` 模式絕不在前端儲存令牌）。
+- 前端 `VITE_ROUTER_MODE=hash`：強制使用 `HashRouter`（`file:` 協議亦會自動回退至 `HashRouter`，其餘預設 `BrowserRouter`）。
+
 ## GitHub Actions 與密鑰保護（2026-11-02）
 
 單人 main 工作流，不要求 PR；未來另分環境時再調整。CI 包括密鑰掃描及四項安全檢查、既有前端／後端測試與 production build、獨立 Docker PostgreSQL 測試，以及 JavaScript／TypeScript CodeQL。`Release readiness` 要求每項工作成功，失敗或取消不算通過；高／嚴重或 error 級 SARIF 結果阻擋發布。這些檢查不驗收教學品質或真實模型表現。
