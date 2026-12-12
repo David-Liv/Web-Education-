@@ -2,8 +2,8 @@ import { ui, useInterfaceLanguage } from "../i18n";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApp } from '../state';
-import { api, getQuiz } from '../api/client';
-import { realMode } from '../api/client';
+import { api, getQuiz, realMode } from '../api/client';
+import { persistentStorage } from '../platform/storage';
 import { PilotQuizPage } from './PilotQuiz';
 import { boardForSubject } from '../forum-types';
 import { Badge, Empty, Icon, MediaInput, AttachmentPreview, Modal, NetworkError, PageHeading, Progress, SubjectIcon, Skeleton } from '../components';
@@ -94,7 +94,7 @@ function QuizSession({ id }: {
         setLoaded(result);
         let draft: Record<string, Answer> = {};
         try {
-            draft = JSON.parse(localStorage.getItem(`hokse.quiz-draft.${id}`) ?? '{}');
+            draft = JSON.parse(persistentStorage.get(`hokse.quiz-draft.${id}`) ?? '{}');
         }
         catch { }
         setAnswers(result.quiz.submittedAt ? result.quiz.answers : { ...result.quiz.answers, ...draft });
@@ -111,7 +111,7 @@ function QuizSession({ id }: {
         const result = await mutate<Quiz>(`/quizzes/${id}/submit`, 'POST', { answers: answerRef.current });
         setLoaded(old => old ? { ...old, quiz: result } : old);
         setConfirm(false);
-        localStorage.removeItem(`hokse.quiz-draft.${id}`);
+        persistentStorage.remove(`hokse.quiz-draft.${id}`);
         const objMarks = (result.results ?? []).filter(m => m.awarded !== null);
         const maxScore = objMarks.reduce((s, m) => s + m.max, 0);
         const gotScore = objMarks.reduce((s, m) => s + (m.awarded ?? 0), 0);
@@ -158,6 +158,6 @@ function QuizSession({ id }: {
     const isStemSubject = quiz.subjectId === 'maths' || quiz.subjectId === 'chem';
     const answer = answers[q.id] ?? { value: '' };
     const attachment = db.attachments.find(a => a.id === answer.attachmentId);
-    const update = (patch: Partial<Answer>) => { setSaved('正在儲存…'); setAnswers(old => { const next = { ...old, [q.id]: { ...(old[q.id] ?? { value: '' }), ...patch } }; localStorage.setItem(`hokse.quiz-draft.${id}`, JSON.stringify(next)); answerRef.current = next; return next; }); };
+    const update = (patch: Partial<Answer>) => { setSaved('正在儲存…'); setAnswers(old => { const next = { ...old, [q.id]: { ...(old[q.id] ?? { value: '' }), ...patch } }; persistentStorage.set(`hokse.quiz-draft.${id}`, JSON.stringify(next)); answerRef.current = next; return next; }); };
     return <div className="quiz-session page-enter"><Link className="back-link" to="/quizzes"><Icon name="left" size={15}/>{ui("儲存並返回測驗")}</Link><header className="quiz-session-header"><div><div className="eyebrow">TAKE YOUR TIME, THINK IT THROUGH</div><h1>{ui(quiz.title)}</h1><p>{ui("{0} · {1} 題 · {2}", [ui(q.paper), quiz.questionIds.length, quiz.kind === 'timed' ? ui("到時將提交當前作答") : ui("自由練習，先想清楚再作答")])}</p></div>{quiz.kind === 'timed' ? <span className={`timer-pill ${remaining < 60 ? 'urgent' : ''}`}><Icon name="clock" size={16}/>{Math.floor(remaining / 60).toString().padStart(2, '0')}:{(remaining % 60).toString().padStart(2, '0')}</span> : <Badge tone="green"><Icon name="leaf" size={12}/>{ui("跟著自己的步伐")}</Badge>}</header><Progress value={answered / questions.length * 100}/><div className="question-layout" style={{ marginTop: 23 }}><aside className="card question-navigator"><h3>{ui("我的作答進度")}</h3><div className="question-dots">{questions.map((question, i) => <button key={question.id} className={`${i === index ? 'active' : ''} ${answers[question.id]?.value || answers[question.id]?.attachmentId ? 'answered' : ''}`} onClick={() => setIndex(i)} aria-label={ui("前往第 {0} 題", [i + 1])}>{i + 1}</button>)}</div><small>{ui("{0}/{1} 題已作答", [answered, questions.length])}</small><small>{saved || ui("草稿會自動保存")}</small></aside><article className="card question-card"><div className="question-number"><span>QUESTION {String(index + 1).padStart(2, '0')} / {String(questions.length).padStart(2, '0')}</span><div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>{isStemSubject && <MathCalcTrigger />}<Badge>{ui("{0} 分 · {1}", [q.marks, q.difficulty])}</Badge></div></div><h2>{q.prompt}</h2>{q.passage && <div className="passage">{q.passage}</div>}{q.audio && <div className="audio-lesson"><Icon name="headphones"/><div><strong>{ui("Green Fair · 原創示範錄音")}</strong><audio controls src={q.audio}/></div></div>}{q.kind === 'choice' ? <div className="answer-options">{q.options?.map((option, i) => { const letter = String.fromCharCode(65 + i); return <button key={letter} className={`answer-option ${answer.value === letter ? 'selected' : ''}`} onClick={() => update({ value: letter })}><span className="answer-letter">{letter}</span>{option}{answer.value === letter && <Icon name="check" size={16} style={{ marginLeft: 'auto' }}/>}</button>; })}</div> : q.kind === 'numeric' ? <input className="question-answer-input" data-math-calc="numeric" inputMode="decimal" value={answer.value} onChange={e => update({ value: e.target.value })} placeholder={ui("輸入你的數值答案")} aria-label={ui("數值答案")}/> : <><textarea className="question-answer-input" data-math-calc={isStemSubject ? 'formula' : undefined} rows={q.kind === 'essay' ? 9 : 5} value={answer.value} onChange={e => update({ value: e.target.value })} placeholder={q.kind === 'audio' ? ui("可以先寫下你的思路，再錄製回應。") : ui("把你的思路或文章寫在這裡……")} aria-label={ui("你的作答")}/><div className="row-between"><MediaInput allowImage={q.kind !== 'audio'} onAttached={a => update({ attachmentId: a.id })}/><span className="small muted">{ui("{0} 字／字元", [answer.value.length])}</span></div>{attachment && <AttachmentPreview attachment={attachment} onRemove={() => update({ attachmentId: undefined })}/>}</>}{hintOpen && <div className="hint-box"><strong>{ui("一點提示")}</strong><p>{q.hint}</p><small>{ui("本題已標示為使用提示，不列入獨立證據。")}</small></div>}<div className="question-actions"><button className="btn ghost" disabled={quiz.kind === 'timed' || hintOpen} onClick={() => { setHintOpen(true); update({ hinted: true }); }}><Icon name="bulb" size={16}/>{quiz.kind === 'timed' ? ui("計時小測不提供提示") : ui("給我一點提示")}</button><div><button className="btn secondary" disabled={index === 0} onClick={() => setIndex(index - 1)}><Icon name="left" size={15}/>{ui("上一題")}</button>{index < questions.length - 1 ? <button className="btn primary" onClick={() => setIndex(index + 1)}>{ui("下一題")}<Icon name="right" size={15}/></button> : <button className="btn primary" disabled={busy} onClick={() => setConfirm(true)}><Icon name="check" size={16}/>{ui("提交作答")}</button>}</div></div></article></div>{confirm && <Modal title={ui("準備好看看這次的發現了嗎？")} onClose={() => setConfirm(false)}><p className="muted">{ui("已完成 {0} / {1} 題。{2}", [answered, questions.length, answered < questions.length ? ui("未作答的客觀題會按零分記錄；你也可以返回繼續。") : ui("提交後可查看解析與知識點回饋。")])}</p><div className="modal-actions"><button className="btn secondary" onClick={() => setConfirm(false)}>{ui("繼續作答")}</button><button className="btn primary" disabled={busy} onClick={() => void submit()}>{busy ? ui("提交中…") : ui("確認提交")}</button></div></Modal>}</div>;
 }

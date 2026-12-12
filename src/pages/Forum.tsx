@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { api, uploadForumImage } from '../api/client';
+import { api, apiUrl, uploadForumImage } from '../api/client';
 import { Badge, Confirm, Empty, Icon, Modal, NetworkError, RichText, Skeleton, Tabs } from '../components';
 import { catalog } from '../data/catalog';
 import {
@@ -1277,7 +1277,7 @@ export function ForumPage({
                             className="forum-image-thumb"
                             onClick={() => setLightboxImageId(imgId)}
                           >
-                            <img src={`/api/v1/forum/images/${imgId}`} alt={ui('討論帖附圖')} loading="lazy" />
+                            <img src={apiUrl(`/forum/images/${imgId}`)} alt={ui('討論帖附圖')} loading="lazy" />
                           </button>
                         ))}
                       </div>
@@ -2055,7 +2055,7 @@ export function ForumPage({
       {lightboxImageId && (
         <Modal title="查看附圖" wide onClose={() => setLightboxImageId(null)}>
           <div className="forum-lightbox">
-            <img src={`/api/v1/forum/images/${lightboxImageId}`} alt={ui('討論帖附圖')} />
+            <img src={apiUrl(`/forum/images/${lightboxImageId}`)} alt={ui('討論帖附圖')} />
           </div>
         </Modal>
       )}

@@ -2,6 +2,7 @@ import {
   STARBEAN_PALETTES,
   isSameMascotRoute,
 } from './mascot-visual';
+import { persistentStorage } from './platform/storage';
 import type {
   ActiveAiJob,
   AiWorkKind,
@@ -61,7 +62,7 @@ function isDockSide(v: unknown): v is StarBeanDockSide {
 
 export function loadStarBeanPrefs(): StarBeanPreferences {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+    const raw = persistentStorage.get(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_STARBEAN_PREFS };
     const parsed = JSON.parse(raw) as Partial<StarBeanPreferences>;
     return {
@@ -78,13 +79,7 @@ export function loadStarBeanPrefs(): StarBeanPreferences {
 }
 
 export function saveStarBeanPrefs(prefs: StarBeanPreferences): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-    }
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
+  persistentStorage.set(STORAGE_KEY, JSON.stringify(prefs));
 }
 
 let jobsMap = new Map<string, ActiveAiJob>();

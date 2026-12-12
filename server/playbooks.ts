@@ -138,6 +138,53 @@ export interface PartnerReviewExportPack {
   samples: DeidentifiedChatSample[];
 }
 
+interface BodyRow {
+  body: string;
+}
+
+interface ConsentRow {
+  terms_version: string;
+  accepted_at: string;
+  share_partner_chats: number;
+  updated_at: string;
+}
+
+interface PlaybookRow extends BodyRow {
+  id: string;
+  version: number;
+}
+
+interface ExportAuditRow extends BodyRow {
+  id: string;
+  partner_tutor_id: string;
+  playbook_id: string | null;
+  actor_id: string;
+  chat_count: number;
+  created_at: string;
+}
+
+interface PartnerAccountRow {
+  partner_tutor_id: string;
+  username: string;
+}
+
+type PartnerTutorInput = Partial<Record<Exclude<keyof PublicPartnerTutor, 'status'>, unknown>>;
+
+interface PlaybookDraftInput {
+  id?: unknown;
+  partnerTutorId?: unknown;
+  topicId?: unknown;
+  subjectId?: unknown;
+  titleZh?: unknown;
+  titleEn?: unknown;
+  summaryZh?: unknown;
+  summaryEn?: unknown;
+  highlightsZh?: unknown;
+  highlightsEn?: unknown;
+  slots?: unknown;
+  manuscript?: unknown;
+}
+
 function validExternalUrl(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim();
@@ -249,7 +296,7 @@ export function containsForbiddenOutputPromoOrLeak(text: string): string | null 
 // --- User Consent & Privacy Toggle ---
 
 export async function getUserConsent(store: Store, userId: string): Promise<UserConsentView> {
-  const row = (await store.db.prepare('SELECT terms_version, accepted_at, share_partner_chats, updated_at FROM user_consents WHERE user_id=?').get(userId)) as any;
+  const row = (await store.db.prepare('SELECT terms_version, accepted_at, share_partner_chats, updated_at FROM user_consents WHERE user_id=?').get(userId)) as ConsentRow | undefined;
   if (!row) {
     return {
       currentVersion: CURRENT_TERMS_VERSION,
@@ -280,7 +327,7 @@ export async function acceptUserTerms(
     reject(`請確認最新版本的使用者協議（${CURRENT_TERMS_VERSION}）`, 400, 'TERMS_VERSION_MISMATCH');
   }
   const now = new Date().toISOString();
-  const existing = (await store.db.prepare('SELECT share_partner_chats FROM user_consents WHERE user_id=?').get(userId)) as any;
+  const existing = (await store.db.prepare('SELECT share_partner_chats FROM user_consents WHERE user_id=?').get(userId)) as Pick<ConsentRow, 'share_partner_chats'> | undefined;
   const share = sharePartnerChats !== undefined ? (sharePartnerChats ? 1 : 0) : existing ? Number(existing.share_partner_chats) : 1;
   await store.db
     .prepare(
@@ -291,7 +338,7 @@ export async function acceptUserTerms(
 }
 
 export async function updateSharePartnerChats(store: Store, userId: string, sharePartnerChats: boolean): Promise<UserConsentView> {
-  const existing = (await store.db.prepare('SELECT terms_version, accepted_at FROM user_consents WHERE user_id=?').get(userId)) as any;
+  const existing = (await store.db.prepare('SELECT terms_version, accepted_at FROM user_consents WHERE user_id=?').get(userId)) as Pick<ConsentRow, 'terms_version' | 'accepted_at'> | undefined;
   const now = new Date().toISOString();
   if (!existing) {
     await store.db
@@ -307,7 +354,7 @@ export async function updateSharePartnerChats(store: Store, userId: string, shar
 
 // --- Partner Tutors CRUD & Soft Archive ---
 
-export async function createPartnerTutor(store: Store, input: any): Promise<PartnerTutorRecord> {
+export async function createPartnerTutor(store: Store, input: PartnerTutorInput | null | undefined): Promise<PartnerTutorRecord> {
   const name = String(input?.name ?? '').trim();
   const headlineZh = String(input?.headlineZh ?? '').trim();
   const headlineEn = String(input?.headlineEn ?? headlineZh).trim();
@@ -346,17 +393,17 @@ export async function createPartnerTutor(store: Store, input: any): Promise<Part
 }
 
 export async function getPartnerTutor(store: Store, id: string): Promise<PartnerTutorRecord | null> {
-  const row = (await store.db.prepare('SELECT body FROM partner_tutors WHERE id=?').get(id)) as any;
+  const row = (await store.db.prepare('SELECT body FROM partner_tutors WHERE id=?').get(id)) as BodyRow | undefined;
   return row ? (JSON.parse(row.body) as PartnerTutorRecord) : null;
 }
 
 export async function listPartnerTutors(store: Store, includeArchived = true): Promise<PartnerTutorRecord[]> {
-  const rows = (await store.db.prepare('SELECT body FROM partner_tutors ORDER BY created_at DESC').all()) as any[];
+  const rows = (await store.db.prepare('SELECT body FROM partner_tutors ORDER BY created_at DESC').all()) as BodyRow[];
   const all = rows.map(r => JSON.parse(r.body) as PartnerTutorRecord);
   return includeArchived ? all : all.filter(t => t.status === 'active');
 }
 
-export async function updatePartnerTutor(store: Store, id: string, input: any): Promise<PartnerTutorRecord> {
+export async function updatePartnerTutor(store: Store, id: string, input: PartnerTutorInput | null | undefined): Promise<PartnerTutorRecord> {
   const current = (await getPartnerTutor(store, id)) ?? reject('找不到合作導師', 404);
   const next: PartnerTutorRecord = {
     ...current,
@@ -383,7 +430,7 @@ export async function archivePartnerTutor(store: Store, id: string): Promise<{ p
     const updated: PartnerTutorRecord = { ...current, status: 'archived', archivedAt: now, updatedAt: now };
     await store.db.prepare('UPDATE partner_tutors SET status=?, updated_at=?, body=? WHERE id=?').run('archived', now, JSON.stringify(updated), id);
 
-    const rows = (await store.db.prepare("SELECT id, version, body FROM teaching_playbooks WHERE partner_tutor_id=? AND status='published'").all(id)) as any[];
+    const rows = (await store.db.prepare("SELECT id, version, body FROM teaching_playbooks WHERE partner_tutor_id=? AND status='published'").all(id)) as PlaybookRow[];
     for (const row of rows) {
       const pb = JSON.parse(row.body) as TeachingPlaybookVersion;
       pb.status = 'archived';
@@ -398,18 +445,18 @@ export async function archivePartnerTutor(store: Store, id: string): Promise<{ p
 // --- Teaching Playbook Versioning & Dual-Gate Lifecycle ---
 
 export async function getPlaybookVersion(store: Store, id: string, version: number): Promise<TeachingPlaybookVersion | null> {
-  const row = (await store.db.prepare('SELECT body FROM teaching_playbooks WHERE id=? AND version=?').get(id, version)) as any;
+  const row = (await store.db.prepare('SELECT body FROM teaching_playbooks WHERE id=? AND version=?').get(id, version)) as BodyRow | undefined;
   return row ? (JSON.parse(row.body) as TeachingPlaybookVersion) : null;
 }
 
 export async function listPlaybooks(store: Store, filter?: { partnerTutorId?: string; topicId?: string; status?: PlaybookStatus }): Promise<TeachingPlaybookVersion[]> {
-  const rows = (await store.db.prepare('SELECT body FROM teaching_playbooks ORDER BY id, version DESC').all()) as any[];
+  const rows = (await store.db.prepare('SELECT body FROM teaching_playbooks ORDER BY id, version DESC').all()) as BodyRow[];
   return rows
     .map(r => JSON.parse(r.body) as TeachingPlaybookVersion)
     .filter(pb => (!filter?.partnerTutorId || pb.partnerTutorId === filter.partnerTutorId) && (!filter?.topicId || pb.topicId === filter.topicId) && (!filter?.status || pb.status === filter.status));
 }
 
-export async function createPlaybookDraft(store: Store, input: any): Promise<TeachingPlaybookVersion> {
+export async function createPlaybookDraft(store: Store, input: PlaybookDraftInput | null | undefined): Promise<TeachingPlaybookVersion> {
   const partnerTutorId = String(input?.partnerTutorId ?? '').trim();
   const partner = (await getPartnerTutor(store, partnerTutorId)) ?? reject('找不到對應的合作導師', 404);
   if (partner.status !== 'active') reject('此合作導師已下架，不能建立新的教學方法包', 409, 'PARTNER_TUTOR_ARCHIVED');
@@ -426,7 +473,7 @@ export async function createPlaybookDraft(store: Store, input: any): Promise<Tea
 
   const slotsErr = validatePlaybookSlots(input?.slots);
   if (slotsErr) reject(slotsErr, 422, 'INVALID_PLAYBOOK_SLOTS');
-  const slots = input.slots as PlaybookSlots;
+  const slots = input?.slots as PlaybookSlots;
   slots.style.modules = [...new Set(slots.style.modules.filter(m => ALL_TUTOR_MODULES.includes(m)))];
 
   const highlightsZh = cleanStringList(input?.highlightsZh, 4, 120);
@@ -436,7 +483,7 @@ export async function createPlaybookDraft(store: Store, input: any): Promise<Tea
 
   return store.transaction(async () => {
     const id = typeof input?.id === 'string' && /^pb-[a-z0-9-]{2,48}$/.test(input.id) ? input.id : `pb-${partner.id.replace(/^pt-/, '')}-${topicId}`.slice(0, 50);
-    const maxRow = (await store.db.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM teaching_playbooks WHERE id=?').get(id)) as any;
+    const maxRow = (await store.db.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM teaching_playbooks WHERE id=?').get(id)) as { v: number } | undefined;
     const version = Number(maxRow?.v ?? 0) + 1;
     const now = new Date().toISOString();
     const record: TeachingPlaybookVersion = {
@@ -465,13 +512,14 @@ export async function createPlaybookDraft(store: Store, input: any): Promise<Tea
   });
 }
 
-export async function updatePlaybookDraft(store: Store, id: string, version: number, input: any): Promise<TeachingPlaybookVersion> {
+export async function updatePlaybookDraft(store: Store, id: string, version: number, input: PlaybookDraftInput | null | undefined): Promise<TeachingPlaybookVersion> {
   const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
   if (current.status !== 'draft') reject('已發布或已下架的方法包版本不可直接改寫，請建立新版本草稿', 409, 'IMMUTABLE_PLAYBOOK_VERSION');
 
-  const slots = input?.slots ?? current.slots;
-  const slotsErr = validatePlaybookSlots(slots);
+  const candidateSlots = input?.slots ?? current.slots;
+  const slotsErr = validatePlaybookSlots(candidateSlots);
   if (slotsErr) reject(slotsErr, 422, 'INVALID_PLAYBOOK_SLOTS');
+  const slots = candidateSlots as PlaybookSlots;
 
   const now = new Date().toISOString();
   const next: TeachingPlaybookVersion = {
@@ -542,7 +590,7 @@ export async function recordSandboxRun(store: Store, run: PlaybookSandboxRun): P
 }
 
 export async function listSandboxRuns(store: Store, playbookId: string, version: number): Promise<PlaybookSandboxRun[]> {
-  const rows = (await store.db.prepare('SELECT body FROM playbook_sandbox_runs WHERE playbook_id=? AND version=? ORDER BY created_at DESC LIMIT 10').all(playbookId, version)) as any[];
+  const rows = (await store.db.prepare('SELECT body FROM playbook_sandbox_runs WHERE playbook_id=? AND version=? ORDER BY created_at DESC LIMIT 10').all(playbookId, version)) as BodyRow[];
   return rows.map(r => JSON.parse(r.body) as PlaybookSandboxRun);
 }
 
@@ -568,7 +616,7 @@ export async function publishPlaybookVersion(store: Store, id: string, version: 
 
     const now = new Date().toISOString();
     // Supersede any previously published version of the same playbookId for new chats, keeping immutable version readable for old chats.
-    const older = (await store.db.prepare("SELECT version, body FROM teaching_playbooks WHERE id=? AND status='published' AND version<>?").all(id, version)) as any[];
+    const older = (await store.db.prepare("SELECT version, body FROM teaching_playbooks WHERE id=? AND status='published' AND version<>?").all(id, version)) as Pick<PlaybookRow, 'version' | 'body'>[];
     for (const row of older) {
       const oldPb = JSON.parse(row.body) as TeachingPlaybookVersion;
       oldPb.status = 'archived';
@@ -608,7 +656,7 @@ export async function archivePlaybookVersion(store: Store, id: string, version: 
 
 export async function listPublicTutors(store: Store, topicId?: string): Promise<PublicTutorOption[]> {
   const builtIns = topicId ? TUTORS.filter(t => tutorSupported(t.id, topicId)) : [...TUTORS];
-  const rows = (await store.db.prepare("SELECT body FROM teaching_playbooks WHERE status='published' ORDER BY updated_at DESC").all()) as any[];
+  const rows = (await store.db.prepare("SELECT body FROM teaching_playbooks WHERE status='published' ORDER BY updated_at DESC").all()) as BodyRow[];
   const partnerCache = new Map<string, PartnerTutorRecord | null>();
   const partnerOptions: PublicTutorOption[] = [];
 
@@ -656,7 +704,7 @@ export async function resolveTutorForNewChat(
 
   const row = (await store.db
     .prepare("SELECT body FROM teaching_playbooks WHERE id=? AND status='published' ORDER BY version DESC LIMIT 1")
-    .get(id)) as any;
+    .get(id)) as BodyRow | undefined;
   if (!row) reject('此導師方法尚未開放或已下架，請選擇其他導師', 422, 'TUTOR_NOT_AVAILABLE');
   const pb = JSON.parse(row.body) as TeachingPlaybookVersion;
   if (pb.topicId !== topicId) reject('此合作導師方法僅涵蓋指定單元，請選擇其他導師', 422, 'TUTOR_NOT_AVAILABLE');
@@ -721,11 +769,11 @@ export async function recordPlaybookEvent(
 export async function getPlaybookAnalytics(store: Store, playbookId: string): Promise<PlaybookAnalyticsView> {
   const latestRow = (await store.db
     .prepare('SELECT body FROM teaching_playbooks WHERE id=? ORDER BY version DESC LIMIT 1')
-    .get(playbookId)) as any;
+    .get(playbookId)) as BodyRow | undefined;
   if (!latestRow) reject('找不到教學方法包', 404);
   const pb = JSON.parse(latestRow.body) as TeachingPlaybookVersion;
 
-  const eventRows = (await store.db.prepare('SELECT kind, body FROM playbook_events WHERE playbook_id=?').all(playbookId)) as any[];
+  const eventRows = (await store.db.prepare('SELECT kind, body FROM playbook_events WHERE playbook_id=?').all(playbookId)) as (BodyRow & { kind: PlaybookEventKind })[];
   let chatStarts = 0;
   let chatTurns = 0;
   let helpfulCount = 0;
@@ -740,7 +788,7 @@ export async function getPlaybookAnalytics(store: Store, playbookId: string): Pr
   }
 
   // Compute aggregate topic adoption & multi-turn chat counts across student records without exposing any student identity.
-  const studentRows = (await store.db.prepare('SELECT body FROM students').all()) as any[];
+  const studentRows = (await store.db.prepare('SELECT body FROM students').all()) as BodyRow[];
   let topicTotalChatStarts = 0;
   let playbookChatsSeen = 0;
   let multiTurnChats = 0;
@@ -826,9 +874,9 @@ export async function exportPartnerReviewPack(
 
   const analytics = await Promise.all(uniquePlaybookIds.map(id => getPlaybookAnalytics(store, id)));
 
-  const userRows = (await store.db.prepare('SELECT id, username, name FROM users').all()) as any[];
-  const userMap = new Map(userRows.map(u => [u.id as string, { username: String(u.username), name: String(u.name) }]));
-  const studentRows = (await store.db.prepare('SELECT user_id, body FROM students').all()) as any[];
+  const userRows = (await store.db.prepare('SELECT id, username, name FROM users').all()) as Pick<Identity, 'id' | 'username' | 'name'>[];
+  const userMap = new Map(userRows.map(u => [u.id, { username: String(u.username), name: String(u.name) }]));
+  const studentRows = (await store.db.prepare('SELECT user_id, body FROM students').all()) as (BodyRow & { user_id: string })[];
 
   const samples: DeidentifiedChatSample[] = [];
   let excludedOptOutCount = 0;
@@ -918,8 +966,8 @@ export async function exportPartnerReviewPack(
 
 export async function listExportAudit(store: Store, partnerTutorId?: string) {
   const rows = partnerTutorId
-    ? ((await store.db.prepare('SELECT * FROM tutor_export_audit WHERE partner_tutor_id=? ORDER BY created_at DESC LIMIT 50').all(partnerTutorId)) as any[])
-    : ((await store.db.prepare('SELECT * FROM tutor_export_audit ORDER BY created_at DESC LIMIT 50').all()) as any[]);
+    ? ((await store.db.prepare('SELECT * FROM tutor_export_audit WHERE partner_tutor_id=? ORDER BY created_at DESC LIMIT 50').all(partnerTutorId)) as ExportAuditRow[])
+    : ((await store.db.prepare('SELECT * FROM tutor_export_audit ORDER BY created_at DESC LIMIT 50').all()) as ExportAuditRow[]);
   return rows.map(r => ({
     id: r.id,
     partnerTutorId: r.partner_tutor_id,
@@ -958,12 +1006,12 @@ export async function createPartnerAccount(
 }
 
 export async function partnerAccountUsernames(store: Store): Promise<Record<string, string>> {
-  const rows = (await store.db.prepare('SELECT a.partner_tutor_id, u.username FROM partner_accounts a JOIN users u ON u.id=a.user_id').all()) as any[];
+  const rows = (await store.db.prepare('SELECT a.partner_tutor_id, u.username FROM partner_accounts a JOIN users u ON u.id=a.user_id').all()) as PartnerAccountRow[];
   return Object.fromEntries(rows.map(r => [String(r.partner_tutor_id), String(r.username)]));
 }
 
 export async function getPartnerTutorForUser(store: Store, userId: string): Promise<PartnerTutorRecord | null> {
-  const row = (await store.db.prepare('SELECT partner_tutor_id FROM partner_accounts WHERE user_id=?').get(userId)) as any;
+  const row = (await store.db.prepare('SELECT partner_tutor_id FROM partner_accounts WHERE user_id=?').get(userId)) as Pick<PartnerAccountRow, 'partner_tutor_id'> | undefined;
   return row ? getPartnerTutor(store, String(row.partner_tutor_id)) : null;
 }
 
@@ -1002,7 +1050,7 @@ export async function returnPlaybookToTutor(store: Store, id: string, version: n
 /** Start a new editable draft version from any existing version (published versions stay immutable). */
 export async function forkPlaybookVersion(store: Store, id: string, version: number): Promise<TeachingPlaybookVersion> {
   const source = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
-  const latest = (await store.db.prepare("SELECT version FROM teaching_playbooks WHERE id=? AND status='draft'").get(id)) as any;
+  const latest = (await store.db.prepare("SELECT version FROM teaching_playbooks WHERE id=? AND status='draft'").get(id)) as Pick<PlaybookRow, 'version'> | undefined;
   if (latest) reject(`已有未發布的草稿 v${latest.version}，請先完成或在該草稿上修改`, 409, 'DRAFT_EXISTS');
   return createPlaybookDraft(store, {
     id: source.id,

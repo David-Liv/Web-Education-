@@ -4,6 +4,7 @@ import { reject } from './learning.ts';
 export const DEFAULT_STT_BASE_URL = 'https://api.groq.com/openai/v1';
 export const DEFAULT_STT_MODEL = 'whisper-large-v3-turbo';
 const STT_SETTING_KEY = 'stt-service:config';
+const MAX_STT_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export type SttLanguageHint = 'zh-HK' | 'en' | 'auto';
 
@@ -36,10 +37,12 @@ function cleanBaseUrl(raw: unknown): string {
   } catch {
     reject('API Base URL 格式無效，請使用 https:// 網址');
   }
-  const local = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
   if ((parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) || parsed.username || parsed.password) {
     reject('語音轉寫服務只支援不含帳密的 https:// 網址（本機測試除外）');
   }
+  // URL.search and URL.hash are empty for a trailing '?' or '#'.
+  if (/[?#]/.test(parsed.href)) reject('語音轉寫服務網址不可包含查詢參數或片段');
   return parsed.toString().replace(/\/+$/, '');
 }
 
@@ -60,7 +63,7 @@ function envFallbackConfig(): SttConfig | null {
 }
 
 export async function loadSttConfig(store: Store): Promise<{ config: SttConfig | null; source: 'database' | 'env' | 'none' }> {
-  const row = (await store.db.prepare('SELECT body FROM settings WHERE id=?').get(STT_SETTING_KEY)) as any;
+  const row = (await store.db.prepare('SELECT body FROM settings WHERE id=?').get(STT_SETTING_KEY)) as { body: string } | undefined;
   if (row?.body) {
     const parsed = JSON.parse(row.body) as Omit<SttConfig, 'secret'> & { secret?: string };
     const secret = parsed.secret ? store.decrypt(parsed.secret) : '';
@@ -108,15 +111,16 @@ export function publicSttConfig(config: SttConfig | null, source: 'database' | '
   };
 }
 
-export function validateSttDraft(input: any, previous: SttConfig | null): SttConfig {
-  const baseUrl = cleanBaseUrl(input?.baseUrl ?? previous?.baseUrl ?? DEFAULT_STT_BASE_URL);
-  const model = cleanModel(input?.model ?? previous?.model ?? DEFAULT_STT_MODEL);
-  const name = String(input?.name ?? previous?.name ?? 'Groq Whisper Free').trim().slice(0, 80) || 'Groq Whisper Free';
+export function validateSttDraft(input: unknown, previous: SttConfig | null): SttConfig {
+  const draft = input !== null && typeof input === 'object' ? input as Record<string, unknown> : {};
+  const baseUrl = cleanBaseUrl(draft.baseUrl ?? previous?.baseUrl ?? DEFAULT_STT_BASE_URL);
+  const model = cleanModel(draft.model ?? previous?.model ?? DEFAULT_STT_MODEL);
+  const name = String(draft.name ?? previous?.name ?? 'Groq Whisper Free').trim().slice(0, 80) || 'Groq Whisper Free';
   const sameUrl = previous && previous.baseUrl.replace(/\/+$/, '') === baseUrl;
-  const incomingKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : '';
-  const clearKey = input?.clearKey === true;
+  const incomingKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : '';
+  const clearKey = draft.clearKey === true;
   const secret = clearKey ? '' : incomingKey || (sameUrl ? previous?.secret ?? '' : '');
-  const enabled = Boolean(input?.enabled);
+  const enabled = Boolean(draft.enabled);
   if (enabled && !secret) reject('啟用語音轉寫服務前請輸入有效的 API Key');
   return {
     name,
@@ -158,28 +162,61 @@ function sanitizeProviderError(status: number, bodyText: string, secret: string)
   if (status === 413) return '音訊檔案超過轉寫服務大小上限，請縮短錄音分段';
   let msg = '';
   try {
-    const parsed = JSON.parse(safe);
+    const parsed = JSON.parse(safe) as { error?: { message?: unknown } } | null;
     msg = String(parsed?.error?.message ?? '');
+    if (secret) msg = msg.replaceAll(secret, '[redacted]');
   } catch {
     msg = safe.slice(0, 160);
   }
   return msg ? `語音轉寫服務回傳錯誤（HTTP ${status}）：${msg.slice(0, 180)}` : `語音轉寫服務暫時未能回應（HTTP ${status}）`;
 }
 
+async function readSttResponse(
+  request: Promise<Response>,
+  secret: string,
+  code: 'STT_TEST_FAILED' | 'STT_FAILED',
+  signal?: AbortSignal
+): Promise<string> {
+  const connectionFailed = (): never => {
+    signal?.throwIfAborted();
+    return reject('語音轉寫服務連線失敗或要求重新導向，請檢查服務網址', 502, code);
+  };
+  const res = await request.catch(connectionFailed);
+  const tooLarge = (): never => reject('語音轉寫服務回應過大（上限 4 MiB）', 502, code);
+  if (Number(res.headers.get('content-length')) > MAX_STT_RESPONSE_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    tooLarge();
+  }
+
+  // Bound decoded chunks before text() buffers them, including compressed or chunked responses.
+  let bytes = 0;
+  const body = res.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength;
+      if (bytes > MAX_STT_RESPONSE_BYTES) controller.terminate();
+      else controller.enqueue(chunk);
+    },
+  }));
+  const text = await new Response(body).text().catch(connectionFailed);
+  if (bytes > MAX_STT_RESPONSE_BYTES || Buffer.byteLength(text) > MAX_STT_RESPONSE_BYTES) tooLarge();
+  if (!res.ok) reject(sanitizeProviderError(res.status, text, secret), 502, code);
+  return text;
+}
+
 /** Verify API key and model availability via GET /models without consuming audio quota. */
 export async function testSttConfig(config: SttConfig, signal?: AbortSignal): Promise<{ ok: true; model: string; modelFound: boolean }> {
   if (!config.secret) reject('測試前請提供 API Key');
-  const res = await fetch(`${config.baseUrl}/models`, {
+  const request = fetch(`${cleanBaseUrl(config.baseUrl)}/models`, {
     method: 'GET',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${config.secret}` },
     signal: signal ?? AbortSignal.timeout(20000),
   });
-  const text = await res.text();
-  if (!res.ok) reject(sanitizeProviderError(res.status, text, config.secret), 502, 'STT_TEST_FAILED');
+  const text = await readSttResponse(request, config.secret, 'STT_TEST_FAILED', signal);
   let ids: string[] = [];
   try {
-    const parsed = JSON.parse(text);
-    ids = Array.isArray(parsed?.data) ? parsed.data.map((m: any) => String(m?.id ?? '')).filter(Boolean) : [];
+    const parsed = JSON.parse(text) as { data?: ({ id?: unknown } | null)[] } | null;
+    ids = Array.isArray(parsed?.data) ? parsed.data.map(m => String(m?.id ?? '')).filter(Boolean) : [];
   } catch {
     /* some OpenAI-compatible proxies omit /models array */
   }
@@ -219,18 +256,18 @@ export async function transcribeAudioWithStt(
     form.append('prompt', `香港中學文憑試（HKDSE）教學講解，繁體中文夾雜英文術語。${topicSuffix}`);
   }
 
-  const res = await fetch(`${config.baseUrl}/audio/transcriptions`, {
+  const request = fetch(`${cleanBaseUrl(config.baseUrl)}/audio/transcriptions`, {
     method: 'POST',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${config.secret}` },
     body: form,
     signal: signal ?? AbortSignal.timeout(120000),
   });
-  const raw = await res.text();
-  if (!res.ok) reject(sanitizeProviderError(res.status, raw, config.secret), 502, 'STT_FAILED');
+  const raw = await readSttResponse(request, config.secret, 'STT_FAILED', signal);
 
   let text = '';
   try {
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(raw) as { text?: unknown } | null;
     text = String(parsed?.text ?? '').trim();
   } catch {
     text = raw.trim();

@@ -3,7 +3,7 @@ import { TUTORS, tutorName, tutorOptionSupported } from './tutors';
 import type { LessonDocument, PublicTutorOption, TutorId } from './tutors';
 import type { Chat } from './types';
 import { useApp } from './state';
-import { api, realMode } from './api/client';
+import { api, apiUrl, realMode } from './api/client';
 import { Badge, Modal, Icon, RichText } from './components';
 import { ui, useInterfaceLanguage } from './i18n';
 
@@ -156,7 +156,7 @@ export function TutorPicker({
 export function TutorDocumentCard({ chat, document, onAnswer, onRevise, disabled = false }: { chat: Chat; document: LessonDocument; onAnswer: (d: LessonDocument) => void; onRevise: (d: LessonDocument) => void; disabled?: boolean }) {
   const { toast } = useApp(), [repairing, setRepairing] = useState(false); const path = `/chats/${chat.id}/documents/${document.id}`;
   async function repair() { setRepairing(true); try { await api(path + '/render', 'POST', {}); toast('課件已重新排版'); } catch (e) { toast((e as Error).message, 'error'); } finally { setRepairing(false); } }
-  return <section className="tutor-document"><div className="tutor-document-mark"><Icon name="file" size={25} /></div><div><div className="small muted">{ui('第 {0} 課', [document.number])} · v{document.version} · PDF</div><h3>{document.title}</h3><p>{document.objective}</p><div className="tutor-document-actions"><a className="btn primary" href={`${import.meta.env.VITE_API_BASE_URL ?? '/api/v1'}${path}`} download>{ui('下載課件')}<Icon name="arrow" size={14} /></a><button type="button" className="btn secondary" disabled={disabled} onClick={() => onAnswer(document)}>{ui('討論這份課件')}</button><button type="button" className="btn ghost" disabled={disabled} onClick={() => onRevise(document)}>{ui('修訂內容')}</button></div><details><summary>{ui('課件資訊')}</summary><p className="small muted">{ui('{0} 道練習 · 下載不另扣點', [document.questions])} · {Math.ceil(document.size / 1024)} KB</p><button type="button" className="btn ghost" disabled={repairing || !realMode} onClick={() => void repair()}>{repairing ? ui('整理中…') : ui('重新排版現有內容（免費）')}</button></details></div></section>;
+  return <section className="tutor-document"><div className="tutor-document-mark"><Icon name="file" size={25} /></div><div><div className="small muted">{ui('第 {0} 課', [document.number])} · v{document.version} · PDF</div><h3>{document.title}</h3><p>{document.objective}</p><div className="tutor-document-actions"><a className="btn primary" href={apiUrl(path)} download>{ui('下載課件')}<Icon name="arrow" size={14} /></a><button type="button" className="btn secondary" disabled={disabled} onClick={() => onAnswer(document)}>{ui('討論這份課件')}</button><button type="button" className="btn ghost" disabled={disabled} onClick={() => onRevise(document)}>{ui('修訂內容')}</button></div><details><summary>{ui('課件資訊')}</summary><p className="small muted">{ui('{0} 道練習 · 下載不另扣點', [document.questions])} · {Math.ceil(document.size / 1024)} KB</p><button type="button" className="btn ghost" disabled={repairing || !realMode} onClick={() => void repair()}>{repairing ? ui('整理中…') : ui('重新排版現有內容（免費）')}</button></details></div></section>;
 }
 
 export function TutorSettings({ chat, onClose }: { chat: Chat; onClose: () => void }) {

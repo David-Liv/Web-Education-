@@ -2,6 +2,7 @@ export interface KeyValueStorage {
   get(key: string): string | null;
   set(key: string, value: string): void;
   remove(key: string): void;
+  keys(prefix?: string): string[];
 }
 
 class BrowserKeyValueStorage implements KeyValueStorage {
@@ -32,6 +33,23 @@ class BrowserKeyValueStorage implements KeyValueStorage {
       this.getBackend()?.removeItem(key);
     } catch {
       // Ignore storage access errors in restricted webviews
+    }
+  }
+
+  keys(prefix?: string): string[] {
+    try {
+      const backend = this.getBackend();
+      if (!backend) return [];
+      const result: string[] = [];
+      for (let i = 0; i < backend.length; i += 1) {
+        const key = backend.key(i);
+        if (key !== null && (!prefix || key.startsWith(prefix))) {
+          result.push(key);
+        }
+      }
+      return result;
+    } catch {
+      return [];
     }
   }
 }

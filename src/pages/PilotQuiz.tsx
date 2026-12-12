@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useApp } from '../state';
 import { api, getQuiz } from '../api/client';
+import { persistentStorage } from '../platform/storage';
 import { AttachmentPreview, Badge, MediaInput, PageHeading, Progress } from '../components';
 import { MathCalcTrigger } from '../calculator';
 import type { Answer, PublicQuestion, Quiz } from '../types';
@@ -35,16 +36,16 @@ function Session({ id }: {
     answerRef.current = answers;
     const owner = db.pilot!.identity.id, key = `hokse.quiz-draft.${owner}.${id}`;
     useEffect(() => { void getQuiz(id).then(r => { setLoaded(r); submitted.current = !!r.quiz.submittedAt; let draft = {}; try {
-        draft = JSON.parse(localStorage.getItem(key) ?? '{}');
+        draft = JSON.parse(persistentStorage.get(key) ?? '{}');
     }
     catch { } setAnswers(r.quiz.submittedAt ? r.quiz.answers : { ...r.quiz.answers, ...draft }); initialized.current = true; }).catch(e => setError(e.message)); }, [id, key]);
     useEffect(() => { if (!initialized.current || submitted.current || !loaded)
-        return; localStorage.setItem(key, JSON.stringify(answers)); const t = setTimeout(() => void api(`/quizzes/${id}/answers`, 'PUT', { answers }).then(() => setSaved('已保存')).catch(e => setSaved(e.message)), 600); return () => clearTimeout(t); }, [answers, id, key, loaded?.quiz.submittedAt]);
+        return; persistentStorage.set(key, JSON.stringify(answers)); const t = setTimeout(() => void api(`/quizzes/${id}/answers`, 'PUT', { answers }).then(() => setSaved('已保存')).catch(e => setSaved(e.message)), 600); return () => clearTimeout(t); }, [answers, id, key, loaded?.quiz.submittedAt]);
     async function submit() { if (submitted.current)
         return; submitted.current = true; setBusy(true); try {
         const quiz = await mutate<Quiz>(`/quizzes/${id}/submit`, 'POST', { answers: answerRef.current });
         setLoaded(old => old ? { ...old, quiz } : old);
-        localStorage.removeItem(key);
+        persistentStorage.remove(key);
     }
     catch (e) {
         submitted.current = false;

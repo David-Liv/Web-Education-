@@ -3,13 +3,15 @@ import type {ReactNode} from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {resolveInterfaceLanguage, translate} from './i18n/messages';
 import type {InterfaceLanguage} from './i18n/messages';
+import {persistentStorage} from './platform/storage';
 export {translate} from './i18n/messages';
 export type {InterfaceLanguage} from './i18n/messages';
 
 const storageKey = 'hokse.interface-language';
 function initialLanguage(): InterfaceLanguage {
-  try {return resolveInterfaceLanguage(window.location.search, localStorage.getItem(storageKey))}
-  catch {return typeof window === 'undefined' ? 'zh-HK' : resolveInterfaceLanguage(window.location.search, null)}
+  return typeof window === 'undefined'
+    ? resolveInterfaceLanguage('', persistentStorage.get(storageKey))
+    : resolveInterfaceLanguage(window.location.search, persistentStorage.get(storageKey));
 }
 let activeLanguage = initialLanguage();
 export function ui(key: string | null | undefined, args: unknown[] = []) {return key == null ? '' : translate(activeLanguage, key, args)}
@@ -29,10 +31,10 @@ export function InterfaceLanguageProvider({children}: {children: ReactNode}) {
   const setLanguage = (value: InterfaceLanguage) => {
     activeLanguage = value;
     setValue(value);
-    try {localStorage.setItem(storageKey, value)} catch {}
+    persistentStorage.set(storageKey, value);
   };
   useEffect(() => {
-    try {localStorage.setItem(storageKey, language)} catch {}
+    persistentStorage.set(storageKey, language);
     document.documentElement.lang = language;
     document.title = language === 'en' ? 'HOKSE · DSE Study Studio' : '學序 · DSE 學習工作室';
   }, [language]);

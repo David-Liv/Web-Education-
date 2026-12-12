@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import chineseGuide from '../../docs/user-guide.md?raw';
 import englishGuide from '../../docs/user-guide.en.md?raw';
-import { realMode } from '../api/client';
+import { apiUrl, realMode } from '../api/client';
 import { Badge, Icon, Modal, PageHeading } from '../components';
 import { GuideStepCarousel, renderGuideBlocks } from '../GuideCarousel';
 import {
@@ -161,7 +161,7 @@ export function GuideContent({
             </div>
             <a
               className="btn secondary"
-              href={admin ? `/api/v1/admin/guide?lang=${english ? 'en' : 'zh-HK'}&download=1` : download || undefined}
+              href={admin ? apiUrl(`/admin/guide?lang=${english ? 'en' : 'zh-HK'}&download=1`) : download || undefined}
               download={
                 admin
                   ? (english ? 'HOKSE-Admin-Guide-English.md' : 'HOKSE-管理員指南-中文.md')

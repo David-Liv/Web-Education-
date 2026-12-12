@@ -1,11 +1,14 @@
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import type { RequestListener } from 'node:http';
 import { createPilot } from './app.ts';
 import { Billing } from './billing.ts';
 import { CURRENT_TERMS_VERSION } from '../src/tutors.ts';
 import type { PlaybookSlots } from '../src/tutors.ts';
 import { redactStudentText, scanPlaybookCompliance } from './playbooks.ts';
+import { testSttConfig, transcribeAudioWithStt, validateSttDraft } from './stt-service.ts';
 
 const VALID_SLOTS: PlaybookSlots = {
   style: {
@@ -517,6 +520,86 @@ test('partner tutor accounts are scoped to their own playbooks and walk record �
   } finally {
     await f.close();
   }
+});
+
+test('STT base URLs reject queries, fragments, credentials and remote HTTP, and accept loopback HTTP', () => {
+  for (const url of [
+    'https://example.test/v1?a=1', 'https://example.test/v1#x',
+    'https://example.test/v1?', 'https://example.test/v1#',
+    'https://user@example.test/v1', 'https://:password@example.test/v1', 'http://example.test/v1',
+  ]) {
+    assert.throws(() => validateSttDraft({ baseUrl: url }, null), { status: 400, code: 'INVALID_REQUEST' }, url);
+  }
+  for (const url of ['http://127.0.0.1:8123', 'http://[::1]:8123', 'http://localhost:8123', 'https://example.test/v1']) {
+    assert.equal(validateSttDraft({ baseUrl: url }, null).baseUrl, url);
+  }
+});
+
+async function listenSttFixture(t: TestContext, handler: RequestListener): Promise<string> {
+  const server = createServer(handler);
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  }));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+test('STT refuses 302 redirects without forwarding the bearer key', async t => {
+  const requests: { path: string | undefined; auth: string | undefined }[] = [];
+  const apiKey = 'stt-redirect-fixture-key';
+  const baseUrl = await listenSttFixture(t, (req, res) => {
+    requests.push({ path: req.url, auth: req.headers.authorization });
+    if (req.url !== '/target') res.writeHead(302, { Location: '/target' });
+    res.end('{}');
+  });
+  const config = validateSttDraft({ baseUrl, apiKey }, null);
+  for (const request of [
+    () => testSttConfig(config),
+    () => transcribeAudioWithStt(config, { audioBase64: 'YQ==', audioFormat: 'wav' }),
+  ]) {
+    await assert.rejects(request, (error: unknown) => {
+      assert.ok(error instanceof Error && 'status' in error);
+      assert.equal(error.status, 502);
+      assert.match(error.message, /重新導向/);
+      assert.ok(!error.message.includes(apiKey));
+      return true;
+    });
+  }
+  assert.deepEqual(requests, [
+    { path: '/models', auth: `Bearer ${apiKey}` },
+    { path: '/audio/transcriptions', auth: `Bearer ${apiKey}` },
+  ]);
+});
+
+test('STT enforces the 4 MiB limit on advertised, streamed and decoded response bytes', async t => {
+  const limit = 4 * 1024 * 1024;
+  const baseUrl = await listenSttFixture(t, (req, res) => {
+    if (req.url === '/declared/models') {
+      res.writeHead(200, { 'Content-Length': limit + 1 });
+      res.flushHeaders();
+    } else if (req.url === '/chunked/audio/transcriptions') {
+      res.write(Buffer.alloc(limit));
+      res.write('x');
+    } else if (req.url === '/decoded/models') {
+      // Invalid UTF-8 expands to three bytes per replacement character after text decoding.
+      res.end(Buffer.alloc(Math.ceil(limit / 3), 0xff));
+    } else {
+      const json = '{"data":[{"id":"another-model"}]}';
+      res.end(json.padEnd(limit));
+    }
+  });
+  const config = validateSttDraft({ baseUrl, apiKey: 'stt-size-fixture-key' }, null);
+  const tooLarge = { status: 502, message: /回應過大/ };
+  // The declared and chunked responses stay open until the client cancels.
+  await assert.rejects(testSttConfig({ ...config, baseUrl: baseUrl + '/declared' }, AbortSignal.timeout(5000)), tooLarge);
+  await assert.rejects(transcribeAudioWithStt({ ...config, baseUrl: baseUrl + '/chunked' }, {
+    audioBase64: 'YQ==', audioFormat: 'wav',
+  }, AbortSignal.timeout(5000)), tooLarge);
+  await assert.rejects(testSttConfig({ ...config, baseUrl: baseUrl + '/decoded' }), tooLarge);
+  assert.equal((await testSttConfig(config)).modelFound, false);
 });
 
 test('encrypted Groq/OpenAI-compatible STT transcribes audio without sending raw audio to chat LLM and respects language choice', async () => {

@@ -4,7 +4,43 @@ import {createServer} from 'node:http';
 import {createPilot} from './app.ts';
 import {units} from './studio-state.ts';
 import {Billing, initialPolicy} from './billing.ts';
+import {listModels, validateModel} from './models.ts';
 import type {Identity} from '../src/pilot-types.ts';
+
+test('model base URLs reject queries and fragments including empty delimiters, and allow loopback HTTP',()=>{
+  const validate=(baseUrl:string)=>validateModel({baseUrl,protocol:'openai-chat'},null);
+  for(const suffix of ['?a=1','#x','?','#']){
+    assert.throws(()=>validate('https://example.test/v1'+suffix),{
+      message:'API 地址不可含帳密、查詢參數或片段',status:400,code:'INVALID_REQUEST',
+    });
+  }
+  for(const url of ['http://[::1]:8123','http://127.0.0.1:8123'])assert.equal(validate(url).baseUrl,url);
+});
+
+test('model discovery cancels an open chunked response as soon as it exceeds 4 MiB',async()=>{
+  let closed:Promise<boolean>|undefined;
+  const provider=createServer((_req,res)=>{
+    res.writeHead(200,{'Content-Type':'application/json','Transfer-Encoding':'chunked'});
+    // Leave the response open so buffering until EOF cannot pass this test.
+    closed=new Promise(resolve=>{
+      const timeout=setTimeout(()=>res.end(),5000);
+      res.once('close',()=>{clearTimeout(timeout);resolve(!res.writableEnded)});
+    });
+    res.write(Buffer.alloc(4*1024*1024,32));
+    res.write(' ');
+  });
+  await new Promise<void>(resolve=>provider.listen(0,'127.0.0.1',resolve));
+  try{
+    const address=provider.address();
+    assert.ok(address&&typeof address!=='string');
+    const config=validateModel({baseUrl:`http://127.0.0.1:${address.port}`,protocol:'openai-chat'},null);
+    await assert.rejects(listModels(config),{status:502,code:'RESPONSE_TOO_LARGE'});
+    assert.equal(await closed,true);
+  }finally{
+    provider.closeAllConnections();
+    await new Promise<void>(resolve=>provider.close(()=>resolve()));
+  }
+});
 
 async function fixture(){
  const calls:{path:string;model?:string;authorization?:string}[]=[];

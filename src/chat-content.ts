@@ -13,27 +13,83 @@ export interface ExerciseSpec {question:string;hint?:string;answer:string;explan
 export type VisualSpec=({kind:'chart'}&ChartSpec)|({kind:'plot'}&PlotSpec)|({kind:'geometry'}&GeometrySpec)|({kind:'diagram'}&DiagramSpec)|({kind:'circuit'}&CircuitSpec);
 export type ChatBlock={kind:'markdown';text:string}|{kind:'exercise';value:ExerciseSpec}|{kind:'visual';value:VisualSpec}|{kind:'unavailable';pending:boolean;source?:string;format?:string};
 const reserved=new Set(['chart','plot','geometry','diagram','circuit','exercise','suggestions','review','teaching']);
-const obj=(v:any)=>v&&typeof v==='object'&&!Array.isArray(v);
+const obj=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const textChars=(v:string)=>!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v);
-const str=(v:any,n=200)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&textChars(v);
+const str=(v:unknown,n=200):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&textChars(v);
 // Providers commonly emit an empty optional label rather than omitting it.
 // Keep required text nonempty, but accept bounded blank optional text as absent.
-const optional=(v:any,n=200)=>v===undefined||typeof v==='string'&&v.length<=n&&textChars(v);
-const num=(v:any,limit=1e9)=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=limit;
-const arr=(v:any,min:number,max:number)=>Array.isArray(v)&&v.length>=min&&v.length<=max;
-export function validBlock(kind:string,v:any):boolean {
+const optional=(v:unknown,n=200):v is string|undefined=>v===undefined||typeof v==='string'&&v.length<=n&&textChars(v);
+const num=(v:unknown,limit=1e9):v is number=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=limit;
+const arr=(v:unknown,min:number,max:number):v is unknown[]=>Array.isArray(v)&&v.length>=min&&v.length<=max;
+const optionalFlag=(v:unknown):v is boolean|undefined=>v===undefined||typeof v==='boolean';
+
+export function validBlock(kind:string,v:unknown):boolean {
   if(kind==='teaching')return validTeachingUpdate(v);
-  if(!obj(v)&&kind!=='suggestions')return false;
-  if(kind==='review')return ['none','exercises','all'].includes(v.scope);
-  if(kind==='suggestions')return arr(v,3,3)&&v.every((s:any)=>obj(s)&&str(s.label,60)&&str(s.prompt,1200))&&new Set(v.map((s:any)=>s.prompt.trim())).size===3;
+  if(kind==='suggestions'){
+    return arr(v,3,3)&&v.every((s):s is FollowUp=>obj(s)&&str(s.label,60)&&str(s.prompt,1200))
+      &&new Set(v.map(s=>s.prompt.trim())).size===3;
+  }
+  if(!obj(v))return false;
+  if(kind==='review')return v.scope==='none'||v.scope==='exercises'||v.scope==='all';
   if(kind==='exercise')return str(v.question,4000)&&str(v.answer,3000)&&optional(v.hint,2000)&&optional(v.explanation,4000);
   if(!str(v.title,120)||!optional(v.caption,600))return false;
-  if(kind==='chart')return ['line','bar','scatter'].includes(v.type)&&arr(v.labels,1,120)&&v.labels.every((s:any)=>str(s,60))&&(v.type!=='scatter'||v.labels.every((s:any)=>num(Number(s))))&&arr(v.series,1,4)&&v.series.every((s:any)=>obj(s)&&str(s.name,60)&&Array.isArray(s.values)&&s.values.length===v.labels.length&&s.values.every((n:any)=>n===null||num(n))&&s.values.some((n:any)=>n!==null))&&optional(v.xLabel,80)&&optional(v.yLabel,80);
-  if(kind==='plot') {if(!arr(v.functions,1,3)||!['xMin','xMax','yMin','yMax'].every(k=>num(v[k],1e6))||v.xMax-v.xMin<.0001||v.yMax-v.yMin<.0001||!optional(v.xLabel,80)||!optional(v.yLabel,80))return false;try{return v.functions.every((f:any)=>obj(f)&&str(f.expression,160)&&optional(f.label,80)&&(compilePlot(f.expression),true))}catch{return false}}
-  if(kind==='geometry')return arr(v.points,0,20)&&v.points.every((p:any)=>obj(p)&&str(p.id,12)&&num(p.x,1000)&&num(p.y,1000))&&new Set(v.points.map((p:any)=>p.id)).size===v.points.length&&arr(v.paths,0,12)&&v.paths.every((p:any)=>obj(p)&&arr(p.points,2,20)&&p.points.every((id:any)=>v.points.some((q:any)=>q.id===id))&&[undefined,true,false].includes(p.closed)&&[undefined,true,false].includes(p.dashed))&&(v.circles===undefined||arr(v.circles,0,4)&&v.circles.every((c:any)=>obj(c)&&num(c.x,1000)&&num(c.y,1000)&&num(c.r,1000)&&c.r>0&&optional(c.label,30)))&&(v.points.length>0||v.circles?.length>0);
-  if(kind==='diagram')return ['flow','mindmap'].includes(v.layout)&&arr(v.nodes,1,12)&&v.nodes.every((n:any)=>obj(n)&&str(n.id,30)&&str(n.label,100))&&new Set(v.nodes.map((n:any)=>n.id)).size===v.nodes.length&&arr(v.edges,0,20)&&v.edges.every((e:any)=>obj(e)&&v.nodes.some((n:any)=>n.id===e.from)&&v.nodes.some((n:any)=>n.id===e.to)&&e.from!==e.to&&optional(e.label,40));
-  if(kind==='circuit'){const elements=(a:any)=>arr(a,1,5)&&a.every((e:any)=>obj(e)&&['resistor','lamp','switch','ammeter'].includes(e.type)&&str(e.label,40)&&[undefined,true,false].includes(e.open));return str(v.sourceLabel,40)&&(v.layout==='series'?elements(v.components)&&(v.voltmeterAcross===undefined||Number.isInteger(v.voltmeterAcross)&&v.voltmeterAcross>=0&&v.voltmeterAcross<v.components.length):v.layout==='parallel'&&arr(v.branches,2,3)&&v.branches.every(elements)&&v.voltmeterAcross===undefined)}
+  if(kind==='chart'){
+    const {type,labels,series}=v;
+    return (type==='line'||type==='bar'||type==='scatter')&&arr(labels,1,120)&&labels.every(s=>str(s,60))
+      &&(type!=='scatter'||labels.every(s=>num(Number(s))))
+      &&arr(series,1,4)&&series.every(s=>obj(s)&&str(s.name,60)&&arr(s.values,labels.length,labels.length)
+        &&s.values.every(n=>n===null||num(n))&&s.values.some(n=>n!==null))
+      &&optional(v.xLabel,80)&&optional(v.yLabel,80);
+  }
+  if(kind==='plot'){
+    const {functions,xMin,xMax,yMin,yMax}=v;
+    if(!arr(functions,1,3)||!num(xMin,1e6)||!num(xMax,1e6)||!num(yMin,1e6)||!num(yMax,1e6)
+      ||xMax-xMin<.0001||yMax-yMin<.0001||!optional(v.xLabel,80)||!optional(v.yLabel,80))return false;
+    try{return functions.every(f=>obj(f)&&str(f.expression,160)&&optional(f.label,80)&&(compilePlot(f.expression),true))}
+    catch{return false}
+  }
+  if(kind==='geometry'){
+    const {points,paths,circles}=v;
+    if(!arr(points,0,20)||!points.every((p):p is GeometrySpec['points'][number]=>
+      obj(p)&&str(p.id,12)&&num(p.x,1000)&&num(p.y,1000)))return false;
+    const ids=new Set(points.map(p=>p.id));
+    return ids.size===points.length&&arr(paths,0,12)&&paths.every(p=>obj(p)&&arr(p.points,2,20)
+      &&p.points.every(id=>typeof id==='string'&&ids.has(id))&&optionalFlag(p.closed)&&optionalFlag(p.dashed))
+      &&(circles===undefined||arr(circles,0,4)&&circles.every(c=>obj(c)&&num(c.x,1000)&&num(c.y,1000)
+        &&num(c.r,1000)&&c.r>0&&optional(c.label,30)))
+      &&(points.length>0||(circles?.length??0)>0);
+  }
+  if(kind==='diagram'){
+    const {layout,nodes,edges}=v;
+    if((layout!=='flow'&&layout!=='mindmap')||!arr(nodes,1,12)
+      ||!nodes.every((n):n is DiagramSpec['nodes'][number]=>obj(n)&&str(n.id,30)&&str(n.label,100)))return false;
+    const ids=new Set(nodes.map(n=>n.id));
+    return ids.size===nodes.length&&arr(edges,0,20)&&edges.every(e=>obj(e)
+      &&typeof e.from==='string'&&ids.has(e.from)&&typeof e.to==='string'&&ids.has(e.to)
+      &&e.from!==e.to&&optional(e.label,40));
+  }
+  if(kind==='circuit'){
+    const elements=(a:unknown):a is CircuitElement[]=>arr(a,1,5)&&a.every(e=>obj(e)
+      &&(e.type==='resistor'||e.type==='lamp'||e.type==='switch'||e.type==='ammeter')
+      &&str(e.label,40)&&optionalFlag(e.open));
+    const {layout,components,branches,voltmeterAcross}=v;
+    return str(v.sourceLabel,40)&&(layout==='series'
+      ?elements(components)&&(voltmeterAcross===undefined||typeof voltmeterAcross==='number'
+        &&Number.isInteger(voltmeterAcross)&&voltmeterAcross>=0&&voltmeterAcross<components.length)
+      :layout==='parallel'&&arr(branches,2,3)&&branches.every(elements)&&voltmeterAcross===undefined);
+  }
   return false;
+}
+
+type ValidatedBlock =
+  | {kind:'review';value:{scope:'none'|'exercises'|'all'}}
+  | {kind:'teaching';value:TeachingUpdate}
+  | {kind:'suggestions';value:FollowUp[]}
+  | {kind:'exercise';value:ExerciseSpec}
+  | {kind:VisualSpec['kind'];value:ChartSpec|PlotSpec|GeometrySpec|DiagramSpec|CircuitSpec};
+
+function isValidatedBlock(block:{kind:string;value:unknown}):block is ValidatedBlock {
+  return validBlock(block.kind,block.value);
 }
 
 // Reserved fences are never displayed as raw JSON, including incomplete answers.
@@ -50,15 +106,17 @@ export function parseChatContent(source:string,complete=true,options:{retainInva
     cursor=end?closing.lastIndex:text.length;opening.lastIndex=cursor;
     if(!end){if(!['suggestions','review'].includes(kind))blocks.push(unavailable(!complete,text.slice(start),kind));break}
     if(++count>10){blocks.push(unavailable(false,text.slice(start),kind));cursor=text.length;break}
-    try {let v=JSON.parse(text.slice(bodyStart,end.index));
+    try {let v:unknown=JSON.parse(text.slice(bodyStart,end.index));
       // A tree is a directed concept diagram; render it with our existing flow
       // layout, then apply exactly the same bounded reference validation.
       if(kind==='diagram'&&obj(v)&&v.layout==='tree')v={...v,layout:'flow'};
-      if(!validBlock(kind,v))throw new Error('Unsupported block');
-      if(kind==='review'){reviewScope=v.scope}
-      else if(kind==='teaching'){teaching={...teaching,...v}}
-      else if(kind==='suggestions'){if(!suggestions.length)suggestions.push(...v.map((s:FollowUp)=>({label:s.label.trim(),prompt:s.prompt.trim()})))}
-      else if(kind==='exercise')blocks.push({kind:'exercise',value:v});else blocks.push({kind:'visual',value:{...v,kind} as VisualSpec});
+      const block={kind,value:v};
+      if(!isValidatedBlock(block))throw new Error('Unsupported block');
+      if(block.kind==='review'){reviewScope=block.value.scope}
+      else if(block.kind==='teaching'){teaching={...teaching,...block.value}}
+      else if(block.kind==='suggestions'){if(!suggestions.length)suggestions.push(...block.value.map(s=>({label:s.label.trim(),prompt:s.prompt.trim()})))}
+      else if(block.kind==='exercise')blocks.push({kind:'exercise',value:block.value});
+      else blocks.push({kind:'visual',value:{...block.value,kind:block.kind} as VisualSpec});
     }catch{if(!['suggestions','review'].includes(kind))blocks.push(unavailable(false,text.slice(start,cursor),kind))}
   }
   if(cursor<text.length)blocks.push({kind:'markdown',text:text.slice(cursor)});

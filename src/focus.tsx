@@ -5,6 +5,7 @@ import {ui, useInterfaceLanguage} from './i18n';
 import {Badge, Icon, Modal, Progress} from './components';
 import {useApp} from './state';
 import {api} from './api/client';
+import {persistentStorage} from './platform/storage';
 import type {Task} from './types';
 
 // Two distinct client-side focus modes:
@@ -233,10 +234,10 @@ export function formatAwayDuration(seconds: number): string {
 
 function loadSession(): FocusSession | null {
   try {
-    const value = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as FocusSession | null;
+    const value = JSON.parse(persistentStorage.get(storageKey) ?? 'null') as FocusSession | null;
     if (!value || typeof value.totalSeconds !== 'number') return null;
     if (value.endsAt && value.endsAt <= Date.now() && Date.now() - value.endsAt >= 3600_000) {
-      localStorage.removeItem(storageKey);
+      persistentStorage.remove(storageKey);
       return null;
     }
     return value;
@@ -247,7 +248,7 @@ function loadSession(): FocusSession | null {
 
 function loadCompleted(): CompletedFocus | null {
   try {
-    const value = JSON.parse(localStorage.getItem(completedKey) ?? 'null') as CompletedFocus | null;
+    const value = JSON.parse(persistentStorage.get(completedKey) ?? 'null') as CompletedFocus | null;
     return value && typeof value.label === 'string' ? value : null;
   } catch {
     return null;
@@ -256,7 +257,7 @@ function loadCompleted(): CompletedFocus | null {
 
 function loadDailyMap(): Record<string, number> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(dailyOpenKey) ?? '{}') as Record<string, unknown>;
+    const parsed = JSON.parse(persistentStorage.get(dailyOpenKey) ?? '{}') as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return {};
     const out: Record<string, number> = {};
     for (const [k, v] of Object.entries(parsed)) {
@@ -269,11 +270,7 @@ function loadDailyMap(): Record<string, number> {
 }
 
 function loadScratch(): string {
-  try {
-    return localStorage.getItem(scratchKey) ?? '';
-  } catch {
-    return '';
-  }
+  return persistentStorage.get(scratchKey) ?? '';
 }
 
 const left = (session: FocusSession, now: number) =>
@@ -326,29 +323,21 @@ export function FocusProvider({children}: {children: ReactNode}) {
   const isLocked = Boolean(isFullscreenShieldOpen || completed?.mode === 'open');
 
   useEffect(() => {
-    try {
-      session ? localStorage.setItem(storageKey, JSON.stringify(session)) : localStorage.removeItem(storageKey);
-    } catch {}
+    session ? persistentStorage.set(storageKey, JSON.stringify(session)) : persistentStorage.remove(storageKey);
   }, [session]);
 
   useEffect(() => {
-    try {
-      completed ? localStorage.setItem(completedKey, JSON.stringify(completed)) : localStorage.removeItem(completedKey);
-    } catch {}
+    completed ? persistentStorage.set(completedKey, JSON.stringify(completed)) : persistentStorage.remove(completedKey);
   }, [completed]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(dailyOpenKey, JSON.stringify(dailyMap));
-    } catch {}
+    persistentStorage.set(dailyOpenKey, JSON.stringify(dailyMap));
   }, [dailyMap]);
 
   const setScratch = useCallback((value: string) => {
     const trimmed = value.slice(0, 240);
     setScratchState(trimmed);
-    try {
-      trimmed ? localStorage.setItem(scratchKey, trimmed) : localStorage.removeItem(scratchKey);
-    } catch {}
+    trimmed ? persistentStorage.set(scratchKey, trimmed) : persistentStorage.remove(scratchKey);
   }, []);
 
   useEffect(() => {

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { api, realMode } from './api/client';
+import { persistentStorage } from './platform/storage';
 import { Icon } from './components';
 import { ui, useInterfaceLanguage } from './i18n';
 import { useApp } from './state';
@@ -59,7 +60,7 @@ function storageKeyFor(ownerId: string): string {
 
 function readLocalCalculator(ownerId: string): CalculatorPersistedState | null {
   try {
-    const raw = localStorage.getItem(storageKeyFor(ownerId));
+    const raw = persistentStorage.get(storageKeyFor(ownerId));
     if (!raw) return null;
     return sanitizeCalculatorState(JSON.parse(raw));
   } catch {
@@ -68,11 +69,7 @@ function readLocalCalculator(ownerId: string): CalculatorPersistedState | null {
 }
 
 function writeLocalCalculator(ownerId: string, data: CalculatorPersistedState): void {
-  try {
-    localStorage.setItem(storageKeyFor(ownerId), JSON.stringify(data));
-  } catch {
-    // Ignore storage quota errors
-  }
+  persistentStorage.set(storageKeyFor(ownerId), JSON.stringify(data));
 }
 
 function insertTextIntoReactInput(el: MathInputEl, text: string): boolean {
@@ -154,7 +151,7 @@ export function CalculatorProvider({ children }: { children: ReactNode }) {
     }
   }, [ownerId, db.calculator]);
 
-  // Persist user settings, programs & variables (localStorage immediately + debounced PUT /calculator in realMode)
+  // Persist user settings, programs & variables (persistentStorage immediately + debounced PUT /calculator in realMode)
   const persistedSnapshot = useMemo(
     () => ({
       model: state.model,

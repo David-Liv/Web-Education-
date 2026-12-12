@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge, Empty, Icon, NetworkError, PageHeading, PlanGate, Skeleton, Tabs } from '../components';
 import { useApp } from '../state';
-import { realMode } from '../api/client';
+import { fetchStaticJson, realMode } from '../api/client';
 import { hasPlanFeature } from '../billing-types';
 interface Source {
     id: string;
@@ -59,8 +59,7 @@ export function MathsIndexPage() {
     const canAccess = !realMode || hasPlanFeature(billing?.account.plan, 'maths-index', db.pilot?.identity.role);
     const [data, setData] = useState<MathsIndex | null>(null), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);
     const [mode, setMode] = useState('questions'), [source, setSource] = useState('all'), [topic, setTopic] = useState('all'), [difficulty, setDifficulty] = useState('all'), [year, setYear] = useState('all'), [query, setQuery] = useState(''), [page, setPage] = useState(1);
-    useEffect(() => { if (!canAccess) return; const controller = new AbortController(); setError(''); fetch('/data/maths-source-index.json', { signal: controller.signal }).then(async (r) => { if (!r.ok)
-        throw new Error('題目索引暫時未能讀取'); const result = await r.json(); if (result.schemaVersion !== 1 || !Array.isArray(result.questions) || !Array.isArray(result.collections))
+    useEffect(() => { if (!canAccess) return; const controller = new AbortController(); setError(''); fetchStaticJson<MathsIndex>('/data/maths-source-index.json', '題目索引暫時未能讀取', controller.signal).then((result) => { if (result.schemaVersion !== 1 || !Array.isArray(result.questions) || !Array.isArray(result.collections))
         throw new Error('題目索引格式需要更新'); setData(result); }).catch(e => { if (e.name !== 'AbortError')
         setError(e.message); }); return () => controller.abort(); }, [attempt, canAccess]);
     useEffect(() => setPage(1), [mode, source, topic, difficulty, year, query]);

@@ -1,15 +1,29 @@
 import {ui} from '../i18n';
 import type { Catalog, Database, DailyReview, PublicQuestion, Quiz, ChatMessage } from '../types';
 import { classifyApiAiWork, finishAiWork, markAiStreaming, startAiWork } from '../mascot-events';
-const base=import.meta.env.VITE_API_BASE_URL??'/api/v1';
+import { sessionStore } from '../platform/storage';
+
+const base=(import.meta.env.VITE_API_BASE_URL??'/api/v1').replace(/\/+$/,'');
 export class ApiError extends Error{constructor(message:string,public code:string,public status:number){super(message)}}
 export const realMode=import.meta.env.VITE_API_MODE==='real';
+export function apiUrl(path:string):string{return base+(path.startsWith('/')?path:'/'+path)}
+
+function notifyUnauthorized(status:number,path=''){
+  if(status===401&&realMode&&!path.startsWith('/auth/')&&typeof window!=='undefined'){
+    window.dispatchEvent(new Event('hokse:unauthorized'));
+  }
+}
+
 const pendingAI=new Map<string,string>();
 function operationKey(path:string,body:unknown){
   if(!realMode||!(/\/test$|\/analyse$|\/explain$|\/submit$/.test(path)||path==='/studio/quizzes'))return '';
   const signature=path+JSON.stringify(body);let code=2166136261;for(const c of signature)code=Math.imul(code^c.charCodeAt(0),16777619);
-  const storage='hokse.ai.pending.'+(code>>>0).toString(16);let id=pendingAI.get(signature)??sessionStorage.getItem(storage)??crypto.randomUUID();pendingAI.set(signature,id);sessionStorage.setItem(storage,id);return {id,signature,storage};
+  const storage='hokse.ai.pending.'+(code>>>0).toString(16);
+  const id=pendingAI.get(signature)??sessionStore.get(storage)??crypto.randomUUID();
+  pendingAI.set(signature,id);sessionStore.set(storage,id);
+  return {id,signature,storage};
 }
+
 export async function api<T=any>(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
   const operation=method==='POST'?operationKey(path,body):'';
   const aiKind=classifyApiAiWork(path,method);
@@ -17,10 +31,10 @@ export async function api<T=any>(path:string,method='GET',body?:unknown,signal?:
   const aiRoute=aiKind==='quiz'?(path.startsWith('/studio')?'/studio':'/quizzes'):undefined;
   if(aiKind&&aiJobId)startAiWork(aiJobId,aiKind,aiRoute);
   try{
-    const result=await fetch(base+path,{method,credentials:'same-origin',headers:{...(body?{'Content-Type':'application/json'}:{}),'X-Hokse-Client':'1',...(operation?{'X-Hokse-Request-ID':operation.id}:{})},body:body?JSON.stringify(body):undefined,signal});
+    const result=await fetch(apiUrl(path),{method,credentials:'same-origin',headers:{...(body?{'Content-Type':'application/json'}:{}),'X-Hokse-Client':'1',...(operation?{'X-Hokse-Request-ID':operation.id}:{})},body:body?JSON.stringify(body):undefined,signal});
     const data=await result.json();
-    if(!result.ok){if(result.status===401&&realMode&&!path.startsWith('/auth/'))window.dispatchEvent(new Event('hokse:unauthorized'));throw new ApiError(ui(data.error?.message??'暫時未能完成操作，請再試一次'),data.error?.code??'UNKNOWN',result.status)}
-    if(operation){pendingAI.delete(operation.signature);sessionStorage.removeItem(operation.storage)}
+    if(!result.ok){notifyUnauthorized(result.status,path);throw new ApiError(ui(data.error?.message??'暫時未能完成操作，請再試一次'),data.error?.code??'UNKNOWN',result.status)}
+    if(operation){pendingAI.delete(operation.signature);sessionStore.remove(operation.storage)}
     if(aiJobId)finishAiWork(aiJobId,'done',{route:aiRoute});
     return data;
   }catch(e){
@@ -28,24 +42,53 @@ export async function api<T=any>(path:string,method='GET',body?:unknown,signal?:
     throw e;
   }
 }
+
 export const getBootstrap=()=>api<Database>('/bootstrap');
 export const getCatalog=()=>api<Catalog>('/catalog');
 export const getDailyReview=()=>api<DailyReview>('/daily-review');
 export const getQuiz=(id:string)=>api<{quiz:Quiz;questions:PublicQuestion[]}>(`/quizzes/${id}`);
-export async function uploadForumImage(blob:Blob):Promise<{id:string;mimeType:string;byteSize?:number;size?:number}>{const result=await fetch(base+'/forum/images',{method:'POST',credentials:'same-origin',headers:{'Content-Type':blob.type||'image/webp','X-Hokse-Client':'1'},body:blob});const data=await result.json();if(!result.ok){if(result.status===401&&realMode)window.dispatchEvent(new Event('hokse:unauthorized'));throw new ApiError(ui(data.error?.message??'圖片上傳失敗，請重試'),data.error?.code??'UPLOAD_FAILED',result.status)}return data;}
+
+export async function uploadForumImage(blob:Blob):Promise<{id:string;mimeType:string;byteSize?:number;size?:number}>{
+  const result=await fetch(apiUrl('/forum/images'),{method:'POST',credentials:'same-origin',headers:{'Content-Type':blob.type||'image/webp','X-Hokse-Client':'1'},body:blob});
+  const data=await result.json();
+  if(!result.ok){notifyUnauthorized(result.status,'/forum/images');throw new ApiError(ui(data.error?.message??'圖片上傳失敗，請重試'),data.error?.code??'UPLOAD_FAILED',result.status)}
+  return data;
+}
+
+export async function uploadAttachment(file:Blob,name:string):Promise<{id:string;name:string;type:string;size:number}>{
+  const result=await fetch(apiUrl('/attachments/upload'),{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type,'X-File-Name':encodeURIComponent(name),'X-Hokse-Client':'1'},body:file});
+  const data=await result.json();
+  if(!result.ok){notifyUnauthorized(result.status,'/attachments/upload');throw new ApiError(ui(data.error?.message??'附件上傳失敗'),data.error?.code??'UPLOAD_FAILED',result.status)}
+  return data;
+}
+
+export async function downloadAttachment(id:string):Promise<Blob>{
+  const result=await fetch(apiUrl(`/attachments/${id}`),{credentials:'same-origin'});
+  if(!result.ok){notifyUnauthorized(result.status,'/attachments');throw new Error(ui('未能讀取此帳戶附件'))}
+  return result.blob();
+}
+
+export async function fetchStaticJson<T>(url:string,errorMessage:string,signal?:AbortSignal):Promise<T>{
+  const result=await fetch(url,{signal});
+  if(!result.ok)throw new Error(errorMessage);
+  return await result.json() as T;
+}
+
 const pendingMessages=new Map<string,{signature:string;requestId:string}>();
-export function clearPendingChat(id:string){pendingMessages.delete(id);sessionStorage.removeItem('hokse.chat.pending.'+id)}
+export function clearPendingChat(id:string){pendingMessages.delete(id);sessionStore.remove('hokse.chat.pending.'+id)}
+
 export async function streamChat(id:string,content:string,attachmentIds:string[],signal:AbortSignal,onDelta:(text:string)=>void,onMessage?:(message:ChatMessage,user?:ChatMessage)=>void,retryMessageId?:string,lesson?:{questionId?:string;lessonAction?:'next'|'revise';sourceDocumentId?:string;documentId?:string}):Promise<'done'|'error'|'aborted'>{
   const signature=JSON.stringify([content,attachmentIds,retryMessageId,lesson]);let pendingRequest=pendingMessages.get(id);
-  if(!pendingRequest)try{pendingRequest=JSON.parse(sessionStorage.getItem('hokse.chat.pending.'+id)??'null')}catch{/* ignore malformed local metadata */}
+  if(!pendingRequest)try{pendingRequest=JSON.parse(sessionStore.get('hokse.chat.pending.'+id)??'null')}catch{/* ignore malformed local metadata */}
   if(!pendingRequest||pendingRequest.signature!==signature){pendingRequest={signature,requestId:crypto.randomUUID()};pendingMessages.set(id,pendingRequest)}
-  sessionStorage.setItem('hokse.chat.pending.'+id,JSON.stringify(pendingRequest));
+  sessionStore.set('hokse.chat.pending.'+id,JSON.stringify(pendingRequest));
   const aiJobId=`chat:${id}:${pendingRequest.requestId}`;
   const chatRoute=`/learn/${id}`;
   startAiWork(aiJobId,'chat',chatRoute);
   try{
-    const result=await fetch(`${base}/chats/${id}/messages${retryMessageId?'/'+retryMessageId+'/retry':''}`,{method:'POST',headers:{'Content-Type':'application/json','X-Hokse-Client':'1'},body:JSON.stringify({content,attachmentIds,requestId:pendingRequest.requestId,...lesson}),signal});
-    if(!result.ok){const error=await result.json();throw new Error(ui(error.error?.message??'無法開始對話'))}
+    const chatPath=`/chats/${id}/messages${retryMessageId?'/'+retryMessageId+'/retry':''}`;
+    const result=await fetch(apiUrl(chatPath),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Hokse-Client':'1'},body:JSON.stringify({content,attachmentIds,requestId:pendingRequest.requestId,...lesson}),signal});
+    if(!result.ok){notifyUnauthorized(result.status,chatPath);const error=await result.json();throw new Error(ui(error.error?.message??'無法開始對話'))}
     if(!result.body)throw new Error('瀏覽器未提供串流回覆');
     const reader=result.body.getReader(),decoder=new TextDecoder();let pending='',completed=false;let lastMessage:ChatMessage|undefined;
     function frame(text:string){const lines=text.split('\n'),event=lines.find(s=>s.startsWith('event:'))?.slice(6).trim(),raw=lines.filter(s=>s.startsWith('data:')).map(s=>s.slice(5).trimStart()).join('\n');if(!raw)return;const data=JSON.parse(raw);if(event==='delta'){markAiStreaming(aiJobId);onDelta(data.text)}if(event==='message'){lastMessage=data.message;if(data.message?.status==='streaming'&&data.message?.content?.trim())markAiStreaming(aiJobId);if(onMessage)onMessage(data.message,data.user)}if(event==='done')completed=true;if(event==='error')throw new Error(ui(data.message??'生成中斷'))}

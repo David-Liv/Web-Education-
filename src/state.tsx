@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { Catalog, Database, Chat, ChatMessage, Task } from './types';
 import { api, getBootstrap, getCatalog, realMode } from './api/client';
+import { persistentStorage } from './platform/storage';
 import { cancelAllChatGenerations } from './chat-background';
 import { Login } from './Login';
 import { PartnerApp } from './partner/PartnerApp';
@@ -44,7 +45,7 @@ export function AppProvider({ children }: {
         registrationMode?: 'closed' | 'passcode' | 'open';
         passwordResetEnabled?: boolean;
     } | null>(null);
-    const [network, setNetworkState] = useState(localStorage.getItem('hokse.network') ?? 'normal');
+    const [network, setNetworkState] = useState(persistentStorage.get('hokse.network') ?? 'normal');
     const [toasts, setToasts] = useState<{
         id: number;
         message: string;
@@ -82,7 +83,7 @@ export function AppProvider({ children }: {
     } }, []);
     useEffect(() => { void load(); }, [load]);
     useEffect(() => { const loggedOut = () => { cancelAllChatGenerations(); setDb(undefined); setCatalog(undefined); void load(); }; window.addEventListener('hokse:unauthorized', loggedOut); return () => window.removeEventListener('hokse:unauthorized', loggedOut); }, [load]);
-    const setNetwork = (mode: string) => { localStorage.setItem('hokse.network', mode); setNetworkState(mode); toast(mode === 'normal' ? '已恢復正常連線' : mode === 'slow' ? '已開啟慢速網絡示範' : '已開啟連線失敗示範'); };
+    const setNetwork = (mode: string) => { persistentStorage.set('hokse.network', mode); setNetworkState(mode); toast(mode === 'normal' ? '已恢復正常連線' : mode === 'slow' ? '已開啟慢速網絡示範' : '已開啟連線失敗示範'); };
     const mutate = useCallback(async <T,>(path: string, method = 'POST', body?: unknown) => { try {
         const result = await api<T>(path, method, body);
         await refresh();
@@ -103,7 +104,7 @@ export function AppProvider({ children }: {
     if (!realMode && location.pathname.startsWith('/partner'))
         return <PartnerApp name="Demo Tutor" demo onLogout={() => navigate('/overview')}/>;
     if (error)
-        return <main className="boot-state"><LanguageSwitch/><StarBean mood="error" size={88} label={ui("星豆")}/><h1>{ui("暫時未能載入學習工作室")}</h1><p>{ui(error)}</p><button className="btn primary" onClick={() => { localStorage.setItem('hokse.network', 'normal'); setNetworkState('normal'); void load(); }}>{ui("恢復正常連線並重試")}</button></main>;
+        return <main className="boot-state"><LanguageSwitch/><StarBean mood="error" size={88} label={ui("星豆")}/><h1>{ui("暫時未能載入學習工作室")}</h1><p>{ui(error)}</p><button className="btn primary" onClick={() => { persistentStorage.set('hokse.network', 'normal'); setNetworkState('normal'); void load(); }}>{ui("恢復正常連線並重試")}</button></main>;
     if (!db || !catalog)
         return <main className="boot-state"><LanguageSwitch/><StarBean mood="thinking" size={88} label={ui("星豆")}/><h1>{ui("把今天的學習，慢慢排好。")}</h1><span className="loading-dots"><i /><i /><i /></span></main>;
     return <Context.Provider value={{ db, billing, catalog:localizeCatalog(catalog,interfaceLanguage), rawCatalog: catalog, refresh, applyChatMessage,applyChatSnapshot,applyTask,mutate, toast, network, setNetwork }}>{children}<div className="toast-stack" aria-live="polite">{toasts.map(t => <div key={t.id} className={`toast ${t.type}`}>{t.type === 'error' ? '!' : '✓'} <span>{ui(t.message)}</span>{t.action&&<><span aria-hidden="true">·</span><button type="button" onClick={()=>{setToasts(old=>old.filter(x=>x.id!==t.id));t.action!.run()}}>{ui(t.action.label)}</button></>}</div>)}</div></Context.Provider>;

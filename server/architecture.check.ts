@@ -104,6 +104,7 @@ test('Harness 护栏 2：加密 settings 表私有前缀必须由专属 Owner �
     { prefix: 'auth-mail:', owner: 'auth-mail.ts' },
     { prefix: 'forum:', owner: 'forum.ts' },
     { prefix: 'stt-service:', owner: 'stt-service.ts' },
+    { prefix: 'billing-policy', owner: 'billing.ts' },
   ];
   const violations: string[] = [];
   for (const file of serverImplFiles()) {
@@ -193,21 +194,18 @@ test('Harness 护栏 5（跨端核心纯净）：src/*.ts 非 UI 模块默认严
   assert.deepEqual(violations, [], `跨端核心纯净护栏未通过：\n\n${violations.join('\n\n')}`);
 });
 
-test('Harness 护栏 6（跨端网络统一入口）：禁止在 src/api/client.ts 之外新增裸 fetch() 或硬编码 /api/v1 路径', () => {
+test('Harness 护栏 6（跨端网络统一入口）：除 src/api/client.ts 外全面禁止裸 fetch() 与硬编码 /api/v1 路径', () => {
   const files = walkSrcImplFiles();
-  const isNetworkGateway = (rel: string) => rel === 'api/client.ts' || rel.startsWith('platform/');
+  const isNetworkGateway = (rel: string) => rel === 'api/client.ts';
 
   assertRatchet({
     name: 'LEGACY_RAW_FETCH_RATCHET',
     files,
     exempt: isNetworkGateway,
     countInFile: content => (content.match(/\bfetch\s*\(/g) ?? []).length,
-    baseline: {
-      'media.ts': 2,
-      'pages/MathsIndex.tsx': 1,
-    },
+    baseline: {},
     remediation:
-      '桌面/手机打包后前端与后端不同源，且需要统一鉴权头（未来 Bearer Token）与错误拦截。请通过 src/api/client.ts 的 api() 或未来 src/platform/ 网络适配器发起请求，禁止在页面/业务模块直接写 fetch()。',
+      '桌面/手机打包后前端与后端不同源，且需要统一鉴权头（未来 Bearer Token）与错误拦截。请通过 src/api/client.ts 的 api() / uploadAttachment() / downloadAttachment() / fetchStaticJson() 发起请求，禁止在页面/业务模块直接写 fetch()。',
   });
 
   assertRatchet({
@@ -215,45 +213,25 @@ test('Harness 护栏 6（跨端网络统一入口）：禁止在 src/api/client.
     files,
     exempt: isNetworkGateway,
     countInFile: content => (content.match(/['"`]\/api\/v1\b/g) ?? []).length,
-    baseline: {
-      'TutorControls.tsx': 1,
-      'media.ts': 2,
-      'pages/Billing.tsx': 4,
-      'pages/Developer.tsx': 1,
-      'pages/Forum.tsx': 2,
-      'pages/Studio.tsx': 1,
-      'pages/UserGuide.tsx': 1,
-    },
+    baseline: {},
     remediation:
-      '硬编码相对路径 "/api/v1/..." 在 Tauri/Electron/Capacitor 本地静态壳内会直接 404 且丢失凭证。请统一经由 src/api/client.ts 拼接 VITE_API_BASE_URL 或使用统一文件下载适配器。',
+      '硬编码相对路径 "/api/v1/..." 在 Tauri/Electron/Capacitor 本地静态壳内会直接 404 且丢失凭证。请统一经由 src/api/client.ts 的 apiUrl() 拼接 VITE_API_BASE_URL。',
   });
 });
 
-test('Harness 护栏 7（跨端存储棘轮）：锁定浏览器 localStorage / sessionStorage / indexedDB 存量债务，禁止蔓延到新文件', () => {
+test('Harness 护栏 7（跨端存储棘轮）：除 src/platform/storage.ts 外全面禁止 localStorage / sessionStorage，仅保留 media.ts 的 IndexedDB 离线演示回退', () => {
   const files = walkSrcImplFiles();
 
   assertRatchet({
     name: 'LEGACY_STORAGE_RATCHET',
     files,
-    exempt: rel => rel.startsWith('platform/'),
+    exempt: rel => rel === 'platform/storage.ts',
     countInFile: content => (content.match(/\b(?:localStorage|sessionStorage|indexedDB)\b/g) ?? []).length,
     baseline: {
-      'Login.tsx': 2,
-      'api/client.ts': 6,
-      'calculator.tsx': 3,
-      'focus.tsx': 12,
-      'i18n.tsx': 3,
-      'mascot-events.ts': 4,
       'media.ts': 1,
-      'pages/GoalSettings.tsx': 3,
-      'pages/Pilot.tsx': 2,
-      'pages/PilotQuiz.tsx': 3,
-      'pages/Quiz.tsx': 3,
-      'pages/Studio.tsx': 3,
-      'state.tsx': 3,
     },
     remediation:
-      '原生桌面端/手机端需接入 Keychain / SecureStore / SQLite 等平台存储，不能直接散落调用浏览器 localStorage/sessionStorage/indexedDB。请改用 src/platform/storage.ts 的 persistentStorage / sessionStore。',
+      '原生桌面端/手机端需接入 Keychain / SecureStore / SQLite 等平台存储，不能直接散落调用浏览器 localStorage/sessionStorage/indexedDB。请改用 src/platform/storage.ts 的 persistentStorage / sessionStore（包括 keys() 前缀枚举）。',
   });
 });
 

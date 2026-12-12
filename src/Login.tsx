@@ -2,6 +2,7 @@ import { LanguageSwitch, ui, useInterfaceLanguage } from './i18n';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from './api/client';
+import { persistentStorage } from './platform/storage';
 import { StarBean } from './StarBean';
 import { TermsAgreementField } from './ConsentControls';
 import { CURRENT_TERMS_VERSION } from './tutors';
@@ -54,11 +55,10 @@ export function Login({
   }
 
   function clearDrafts() {
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('hokse.quiz-draft.') || key === 'hokse.onboard-step') {
-        localStorage.removeItem(key);
-      }
+    for (const key of persistentStorage.keys('hokse.quiz-draft.')) {
+      persistentStorage.remove(key);
     }
+    persistentStorage.remove('hokse.onboard-step');
   }
 
   async function requestCode(purpose: 'register' | 'reset') {
