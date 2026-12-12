@@ -49,3 +49,39 @@ test('one chat operation saves targeted feedback, code wins, and a question abou
 test('code appeal corrects the same attempt once and costs no student credits',async()=>{let attemptId='';await app.store.transaction(async()=>{const d=await app.store.state(student.id),q=registerQuestion(d,quadraticItems('quadratic-formula',1)[0],{kind:'pack',quizId:'appeal-code',ordinal:1,version:1}),a=putAttempt(d,q,'appeal-code-request',q.answer);a.feedback={source:'ai',score:0,verdict:'incorrect',text:'Wrong fixture.',reason:'Fixture'};attemptId=a.id;await app.store.save(student.id,d);});const before=calls,spent=(await billing.view(student.id)).spent,reason='Please recheck the calculation.';const result=await json('/learning/attempts/'+attemptId+'/appeal','POST',{reason,requestId:crypto.randomUUID()});assert.equal(result.appeal.status,'corrected');assert.equal(result.feedback.score,100);await json('/learning/attempts/'+attemptId+'/appeal','POST',{reason,requestId:crypto.randomUUID()});assert.equal(calls,before);assert.equal((await billing.view(student.id)).spent,spent);assert.equal((await call('/learning/attempts/'+attemptId+'/appeal','POST',{reason,requestId:crypto.randomUUID()},other)).status,404);});
 test('concurrent AI appeals claim once, use review model, and remain free with zero allowance',async()=>{let id='';await app.store.transaction(async()=>{const d=await app.store.state(student.id),q=registerQuestion(d,{id:crypto.randomUUID(),skillId:'quadratic-factor',kind:'short',family:'chat-appeal',prompt:'Explain the roots.',answer:'x=2 or x=3',explanation:'Factorise.',hint:'Factors',criterion:'Correct roots'}, {kind:'chat',chatId:'appeal-chat',ordinal:1,version:1}),a=putAttempt(d,q,'appeal-ai-request','The two factors are zero.');id=a.id;await app.store.save(student.id,d);});const p=await billing.policy();p.plans.Free.credits=0;await billing.updatePolicy('fixture',p);mode='wait';const before=calls,one=json('/learning/attempts/'+id+'/appeal','POST',{reason:'Check both factors.',requestId:crypto.randomUUID()});while(!release)await new Promise(r=>setTimeout(r,10));const two=await json('/learning/attempts/'+id+'/appeal','POST',{reason:'Check again.',requestId:crypto.randomUUID()});assert.equal(two.appeal.status,'pending');release!();release=undefined;const result=await one;assert.equal(result.feedback.score,100);assert.equal(calls-before,1);assert.match(lastSystem,/獨立核對/);const logs=await billing.logs(new URLSearchParams());assert.ok(logs.rows.some(l=>l.model===review&&l.plan==='Platform'));assert.equal((await billing.view(student.id)).held,0);const fresh=await billing.policy();fresh.plans.Free.credits=500;await billing.updatePolicy('fixture',fresh);});
 test('guided factorisation course persists unassisted part progress, blocks assisted inflation until fresh variant retest, and costs zero AI credits',async()=>{const beforeCalls=calls,beforeSpent=(await billing.view(student.id)).spent;const cat=await json('/catalog');assert.equal(cat.topics.find((t:any)=>t.id==='maths-factorisation')?.ready,true);const unassisted=await json('/learning/guided','POST',{topicId:'maths-factorisation',itemId:'fac-p1-c1',action:'submit',answer:'7pq(2p - 3q)'});assert.equal(unassisted.check.verdict,'correct');assert.equal(unassisted.state.independent,true);assert.equal(unassisted.progress.parts[0].percent,50);await json('/learning/guided','POST',{topicId:'maths-factorisation',itemId:'fac-p1-c2',action:'assist'});const assisted=await json('/learning/guided','POST',{topicId:'maths-factorisation',itemId:'fac-p1-c2',action:'submit',answer:'4x^2y(2x - 3y + 1)'});assert.equal(assisted.check.verdict,'correct');assert.equal(assisted.state.solved,true);assert.equal(assisted.state.independent,false);assert.equal(assisted.progress.parts[0].percent,50);const rotated=await json('/learning/guided','POST',{topicId:'maths-factorisation',itemId:'fac-p1-c2',action:'next-variant'});assert.equal(rotated.state.variantIndex,1);const retest=await json('/learning/guided','POST',{topicId:'maths-factorisation',itemId:'fac-p1-c2',action:'submit',answer:'3a^2b(3a + 5b - 1)'});assert.equal(retest.check.verdict,'correct');assert.equal(retest.state.independent,true);assert.equal(retest.progress.parts[0].percent,100);const boot=await json('/bootstrap');assert.equal(boot.learning.guided['fac-p1-c2'].independent,true);assert.ok(boot.events.some((e:any)=>e.topicId==='maths-factorisation'&&e.type==='quiz'));const facChat=await json('/chats','POST',{topicId:'maths-factorisation',tutorId:'david'});assert.equal(facChat.topicId,'maths-factorisation');assert.equal(calls,beforeCalls);assert.equal((await billing.view(student.id)).spent,beforeSpent);});
+
+test('chat question reads preserve student revision and plan previews, hydrating legacy exercises once', async () => {
+  await billing.adminAccount('fixture', student.id, 'Plus');
+  const ordinary = await json('/chats', 'POST', { topicId: 'maths-factorisation', tutorId: 'david' });
+  const quadratic = await json('/chats', 'POST', { topicId: 'maths-quadratic', tutorId: 'david' });
+  const questions = (id: string) => json('/learning/chats/' + id + '/questions');
+  const revision = async () => {
+    const row = await app.store.db.prepare('SELECT revision FROM students WHERE user_id=?').get(student.id);
+    assert.ok(row);
+    return Number(row.revision);
+  };
+  await app.store.transaction(async () => {
+    const data = await app.store.state(student.id);
+    const chat = data.chats.find(c => c.id === quadratic.id);
+    assert.ok(chat);
+    chat.messages.push({
+      id: crypto.randomUUID(), role: 'assistant', status: 'complete',
+      content: fence('exercise', { question: 'Solve x²−5x+6=0. Give the larger root.', answer: '3' }),
+    });
+    await app.store.save(student.id, data);
+  });
+
+  const before = await revision();
+  const first = await questions(quadratic.id);
+  assert.equal(first.length, 1);
+  assert.equal(await revision(), before + 1);
+  const preview = await json('/plans/preview', 'POST', {});
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await questions(ordinary.id), []);
+    assert.equal(await revision(), before + 1);
+    assert.deepEqual(await questions(quadratic.id), first);
+    assert.equal(await revision(), before + 1);
+  }
+  const applied = await call('/plans/apply', 'POST', { previewId: preview.previewId });
+  assert.equal(applied.status, 200, await applied.text());
+});

@@ -80,7 +80,7 @@ function useStoredFocusValue<T extends object | null>(key: string, parse: (raw: 
 
 export function FocusProvider({children}: {children: ReactNode}) {
   const lang = useInterfaceLanguage();
-  const {db, applyTask, refresh, toast} = useApp();
+  const {db, applyTask, refreshStudent, toast} = useApp();
   const [now, setNow] = useState(() => Date.now());
   const [session, setSession, sessionRef, syncSession] = useStoredFocusValue(
     FOCUS_STORAGE_KEYS.session, raw => parseStoredFocusSession(raw, now)
@@ -162,7 +162,7 @@ export function FocusProvider({children}: {children: ReactNode}) {
     try {
       const saved = await api<Task>(`/tasks/${task.id}`, 'PATCH', {status: 'done'});
       applyTask(saved);
-      void refresh().catch(() => {});
+      void refreshStudent().catch(() => {});
       toast('又完成了一小步！', 'success', {
         duration: 4000,
         action: {
@@ -171,7 +171,7 @@ export function FocusProvider({children}: {children: ReactNode}) {
             applyTask({...saved, status: 'pending'});
             void api<Task>(`/tasks/${saved.id}`, 'PATCH', {status: 'pending'}).then(reverted => {
               applyTask(reverted);
-              void refresh().catch(() => {});
+              void refreshStudent().catch(() => {});
               toast('已恢復任務');
             }).catch(err => {
               applyTask(saved);
@@ -184,7 +184,7 @@ export function FocusProvider({children}: {children: ReactNode}) {
       applyTask(task);
       toast((err as Error).message, 'error');
     }
-  }, [applyTask, db.tasks, refresh, setCompleted, toast]);
+  }, [applyTask, db.tasks, refreshStudent, setCompleted, toast]);
 
   const settle = useEffectEvent((deadline: number) => {
     // A departure can update the session between the final tick and settlement.

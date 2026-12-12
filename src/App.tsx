@@ -1,9 +1,8 @@
 import {Sidebar} from './Sidebar';
 import {primaryNav,studyNav,askNav,exploreNav,toolNav} from './navigation';
-import { AdminGuidePage } from './pages/AdminGuide';
 import {LanguageSwitch} from './i18n';
 import { ui, useInterfaceLanguage } from "./i18n";
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from './state';
@@ -16,25 +15,30 @@ import { WeakSpotAlertHost } from './WeakSpotAlert';
 import { ChatBackgroundHost } from './ChatBackgroundHost';
 import { StarBean } from './StarBean';
 import { Dashboard } from './pages/Dashboard';
-import { CalendarPage } from './pages/Calendar';
-import { DailyReviewPage } from './pages/DailyReview';
-import { SubjectsPage } from './pages/Subjects';
-import { LearnPage } from './pages/Learn';
-import { QuizPage } from './pages/Quiz';
-import { WrongPage, ResourcesPage } from './pages/Library';
-import { UniversityGoalsPage as GoalsPage } from './pages/UniversityGoals';
-import { SettingsPage, OnboardingPage } from './pages/GoalSettings';
-import { StudioPage } from './pages/Studio';
-import { PilotPage } from './pages/Pilot';
-import { DeveloperPage } from './pages/Developer';
-import { UserGuidePage } from './pages/UserGuide';
-import { MathsIndexPage } from './pages/MathsIndex';
-import { ForumPage } from './pages/Forum';
 import { api, realMode } from './api/client';
 import { persistentStorage } from './platform/storage';
 import type { ForumNotificationView } from './forum-types';
-import { BillingPage } from './pages/Billing';
 import { TermsUpdateGateModal } from './ConsentControls';
+
+const AdminGuidePage = lazy(() => import('./pages/AdminGuide').then(m => ({ default: m.AdminGuidePage })));
+const CalendarPage = lazy(() => import('./pages/Calendar').then(m => ({ default: m.CalendarPage })));
+const DailyReviewPage = lazy(() => import('./pages/DailyReview').then(m => ({ default: m.DailyReviewPage })));
+const SubjectsPage = lazy(() => import('./pages/Subjects').then(m => ({ default: m.SubjectsPage })));
+const LearnPage = lazy(() => import('./pages/Learn').then(m => ({ default: m.LearnPage })));
+const QuizPage = lazy(() => import('./pages/Quiz').then(m => ({ default: m.QuizPage })));
+const WrongPage = lazy(() => import('./pages/Library').then(m => ({ default: m.WrongPage })));
+const ResourcesPage = lazy(() => import('./pages/Library').then(m => ({ default: m.ResourcesPage })));
+const GoalsPage = lazy(() => import('./pages/UniversityGoals').then(m => ({ default: m.UniversityGoalsPage })));
+const SettingsPage = lazy(() => import('./pages/GoalSettings').then(m => ({ default: m.SettingsPage })));
+const OnboardingPage = lazy(() => import('./pages/GoalSettings').then(m => ({ default: m.OnboardingPage })));
+const StudioPage = lazy(() => import('./pages/Studio').then(m => ({ default: m.StudioPage })));
+const PilotPage = lazy(() => import('./pages/Pilot').then(m => ({ default: m.PilotPage })));
+const DeveloperPage = lazy(() => import('./pages/Developer').then(m => ({ default: m.DeveloperPage })));
+const UserGuidePage = lazy(() => import('./pages/UserGuide').then(m => ({ default: m.UserGuidePage })));
+const MathsIndexPage = lazy(() => import('./pages/MathsIndex').then(m => ({ default: m.MathsIndexPage })));
+const ForumPage = lazy(() => import('./pages/Forum').then(m => ({ default: m.ForumPage })));
+const BillingPage = lazy(() => import('./pages/Billing').then(m => ({ default: m.BillingPage })));
+
 type SearchResult = { key: string; icon: IconName; title: string; detail?: string; go: () => void };
 const shortcutLabel = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 export default function App() {
@@ -120,7 +124,7 @@ export default function App() {
     <header className="topbar"><div className="breadcrumb"><button type="button" className="icon-btn mobile-only" aria-label={ui("開啟導覽")} aria-expanded={mobile} aria-controls="main-sidebar" onClick={() => setMobile(true)}><Icon name="menu"/></button>{location.pathname === '/overview' ? <span>{groupTitle}</span> : <Link to="/overview" className="breadcrumb-home" title={ui("返回學習總覽")}>{groupTitle}</Link>}<Icon name="right" size={13}/><strong>{pageTitle}</strong></div>
     <button aria-label={ui("搜尋知識點、對話或資源")} className="global-search" onClick={() => setSearchOpen(true)}><Icon name="search" size={17}/><span>{ui("搜尋知識點、對話或資源")}</span><kbd>{shortcutLabel}</kbd></button>
     <div className="topbar-actions"><StarBeanPill/><CalculatorPill/><FocusPill/><LanguageSwitch/>{billing && <Link className="credit-pill" to="/billing">{billing.account.plan} · {billing.available} credit</Link>}<span className="demo-pill"><i />{db.profile.year} {realMode ? ui("備試空間") : ui("備試示範")}</span><button className={`icon-btn notification-btn ${unread ? 'unread' : ''}`} aria-label={ui("查看通知")} onClick={() => setNotice(true)}><Icon name="bell" size={20}/></button></div></header>
-    <main className={`page-content ${location.pathname.startsWith('/learn') ? 'chat-page-content' : ''}`}><Routes><Route path="/admin/help" element={<AdminGuidePage/>}/><Route path="/" element={<Navigate to="/overview" replace/>}/><Route path="/studio" element={<StudioPage />}/><Route path="/pilot" element={<PilotPage />}/><Route path="/developer" element={<DeveloperPage />}/><Route path="/billing" element={<BillingPage />}/><Route path="/overview" element={<Dashboard />}/><Route path="/calendar" element={<CalendarPage />}/><Route path="/review" element={<DailyReviewPage />}/><Route path="/subjects/:subjectId?" element={<SubjectsPage />}/><Route path="/learn/:chatId?" element={<LearnPage />}/><Route path="/quizzes/:quizId?" element={<QuizPage />}/><Route path="/mistakes" element={<WrongPage />}/><Route path="/forum" element={<ForumPage />}/><Route path="/forum/post/:postId" element={<ForumPage />}/><Route path="/resources" element={<ResourcesPage />}/><Route path="/resources/maths" element={<MathsIndexPage />}/><Route path="/help" element={<UserGuidePage />}/><Route path="/goals" element={<GoalsPage />}/><Route path="/settings" element={<SettingsPage />}/><Route path="/start" element={<OnboardingPage />}/><Route path="*" element={<div className="empty-state"><div className="empty-mascot"><StarBean mood="comfort" size={88}/></div><h1>{ui("這一頁還沒找到")}</h1><p>{ui("別擔心，星豆帶你回到學習總覽繼續排好今天的進度。")}</p><Link className="btn primary" to="/overview">{ui("返回學習總覽")}</Link></div>}/></Routes></main>
+    <main className={`page-content ${location.pathname.startsWith('/learn') ? 'chat-page-content' : ''}`}><Suspense fallback={<div className="boot-state" role="status">{ui('正在載入')}</div>}><Routes><Route path="/admin/help" element={<AdminGuidePage/>}/><Route path="/" element={<Navigate to="/overview" replace/>}/><Route path="/studio" element={<StudioPage />}/><Route path="/pilot" element={<PilotPage />}/><Route path="/developer" element={<DeveloperPage />}/><Route path="/billing" element={<BillingPage />}/><Route path="/overview" element={<Dashboard />}/><Route path="/calendar" element={<CalendarPage />}/><Route path="/review" element={<DailyReviewPage />}/><Route path="/subjects/:subjectId?" element={<SubjectsPage />}/><Route path="/learn/:chatId?" element={<LearnPage />}/><Route path="/quizzes/:quizId?" element={<QuizPage />}/><Route path="/mistakes" element={<WrongPage />}/><Route path="/forum" element={<ForumPage />}/><Route path="/forum/post/:postId" element={<ForumPage />}/><Route path="/resources" element={<ResourcesPage />}/><Route path="/resources/maths" element={<MathsIndexPage />}/><Route path="/help" element={<UserGuidePage />}/><Route path="/goals" element={<GoalsPage />}/><Route path="/settings" element={<SettingsPage />}/><Route path="/start" element={<OnboardingPage />}/><Route path="*" element={<div className="empty-state"><div className="empty-mascot"><StarBean mood="comfort" size={88}/></div><h1>{ui("這一頁還沒找到")}</h1><p>{ui("別擔心，星豆帶你回到學習總覽繼續排好今天的進度。")}</p><Link className="btn primary" to="/overview">{ui("返回學習總覽")}</Link></div>}/></Routes></Suspense></main>
     <footer className="app-footer"><Link to="/help">{ui("使用指南")}</Link><button onClick={() => setHelp(true)}>{realMode ? ui("關於學習空間") : ui("關於此學習示範")} <Icon name="help" size={13}/></button></footer></div>
     <nav className="mobile-tabbar" aria-label={ui("手機快捷導覽")} inert={mobile || focus.isLocked || undefined}>
         <NavLink to="/overview" end className={({ isActive }) => `mobile-tab ${isActive ? 'active' : ''}`}><Icon name="dashboard" size={20}/><span>{ui("總覽")}</span></NavLink>

@@ -26,7 +26,7 @@ const modes: {
 }[] = [{ id: 'explain', title: '知識講解', description: '由核心概念開始，慢慢問清楚。', icon: 'bulb', subjects: ['chi', 'eng', 'maths', 'chem'] }, { id: 'solve', title: '逐步解題', description: '先找方向，再一起拆解步驟。', icon: 'maths', subjects: ['maths', 'chem'] }, { id: 'writing', title: '作文批改', description: '看看內容、結構與語言的修改方向。', icon: 'pencil', subjects: ['chi', 'eng'] }, { id: 'reading', title: '閱讀訓練', description: '用文本證據，練習有根據的理解。', icon: 'book', subjects: ['chi', 'eng'] }, { id: 'revision', title: '知識點溫習', description: '試著回想，再找出仍模糊的地方。', icon: 'review', subjects: ['chi', 'eng', 'maths', 'chem'] }, { id: 'listening', title: '聆聽與綜合', description: '從錄音與資料裡，整理關鍵信息。', icon: 'headphones', subjects: ['eng'] }, { id: 'speaking', title: '口語練習', description: '用自己的話，說清楚一個想法。', icon: 'mic', subjects: ['eng'] }];
 export function LearnPage() {
     useInterfaceLanguage();
-    const { db, billing, catalog, mutate, refresh, toast } = useApp();
+    const { db, billing, catalog, mutate, refreshStudent, refreshBilling, toast } = useApp();
     const { chatId } = useParams();
     const [params] = useSearchParams();
     const location = useLocation();
@@ -66,7 +66,7 @@ export function LearnPage() {
     const [deleting, setDeleting] = useState<Chat | null>(null);
     const [switchingModel, setSwitchingModel] = useState(false);
     const chatModels = realMode && billing ? (billing.policy.plans[billing.account.plan]?.models.filter(m => isAllowedModel(m) && billing.policy.models[m]?.enabled) ?? []) : [];
-    const switchChatModel = async (model: string) => { setSwitchingModel(true); try { await api('/billing/model', 'PUT', { purpose: 'chat', model }); await refresh(); toast(ui('已切換對話模型：{0}', [modelDisplayName(model)])); } catch (e) { toast((e as Error).message, 'error'); } finally { setSwitchingModel(false); } };
+    const switchChatModel = async (model: string) => { setSwitchingModel(true); try { await api('/billing/model', 'PUT', { purpose: 'chat', model }); await refreshBilling(); toast(ui('已切換對話模型：{0}', [modelDisplayName(model)])); } catch (e) { toast((e as Error).message, 'error'); } finally { setSwitchingModel(false); } };
     const bottom = useRef<HTMLDivElement>(null);
     const pending=!!chat?.messages.some(m=>m.status==='streaming');
     const processing=sending||gen.recovering||pending;
@@ -81,7 +81,7 @@ export function LearnPage() {
         }
     } else if (!chatId && typeof location.state?.initialPrompt === 'string' && location.state.initialPrompt.trim()) { setMode('explain'); setNewOpen(true); } }, [params.toString(), chatId, location.state?.initialPrompt]);
     useEffect(() => { setInput(typeof location.state?.initialPrompt === 'string' ? location.state.initialPrompt.slice(0, 12000) : ''); setAttachments([]); setPreviousDraft(null); setLessonOptions(undefined); setSettings(false); setQuestionId(undefined); }, [chatId, location.state?.initialPrompt]);
-    useEffect(()=>{if(!realMode||!chatId)return;void api('/learning/chats/'+chatId+'/questions').then(()=>refresh()).catch(()=>{})},[chatId]);
+    useEffect(()=>{if(!realMode||!chatId)return;void api('/learning/chats/'+chatId+'/questions').then(()=>refreshStudent()).catch(()=>{})},[chatId]);
     useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [chatId, stream, chat?.messages.length]);
     const openNew = (m: StudyMode = 'explain') => { setSourceChatId(undefined);setMode(m); const s = [newSubject,...modes.find(x => x.id === m)!.subjects].filter(s=>modes.find(x=>x.id===m)!.subjects.includes(s)).find(s => catalog.topics.some(t => t.ready && t.subjectId === s)); if (!s) {
         toast('這個模式的正式內容仍在籌備中', 'error');

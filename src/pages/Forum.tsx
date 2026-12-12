@@ -3,7 +3,8 @@ import type { ChangeEvent, FormEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api, apiUrl, uploadForumImage } from '../api/client';
 import { Badge, Confirm, Empty, Icon, Modal, NetworkError, RichText, Skeleton, Tabs } from '../components';
-import { catalog } from '../data/catalog';
+import { subjects } from '../data/subjects';
+import { createLatestRequestTracker, isAbortError } from '../platform/latest-request';
 import {
   FORUM_FLAIR_META,
   FORUM_REACTION_META,
@@ -32,7 +33,7 @@ import type {
   ForumVisibility,
 } from '../forum-types';
 import { interfaceLocale, ui, useInterfaceLanguage } from '../i18n';
-import { localizeCatalog } from '../i18n-catalog';
+import { localizeSubjects } from '../i18n-catalog';
 
 export interface ForumComposeDraft {
   boardId?: string;
@@ -406,12 +407,10 @@ export function ForumPage({
   const location = useLocation();
   const { postId } = useParams<{ postId?: string }>();
 
-  const localizedSubjects = useMemo(() => {
-    const loc = localizeCatalog(catalog, language);
-    return new Map(loc.subjects.map(s => [s.id, { name: s.name, short: s.short, icon: s.icon }]));
-  }, [language]);
+  const localizedSubjects = useMemo(() => new Map(localizeSubjects(subjects, language)
+    .map(s => [s.id, { name: s.name, short: s.short, icon: s.icon }])), [language]);
 
-  const [rawBoards, setRawBoards] = useState<ForumBoard[]>(() => buildForumBoards(catalog.subjects, []));
+  const [rawBoards, setRawBoards] = useState<ForumBoard[]>(() => buildForumBoards(subjects, []));
   const [profile, setProfile] = useState<ForumProfileView | null>(null);
   const [activeBoardId, setActiveBoardId] = useState<string>('all');
   const [flairFilter, setFlairFilter] = useState<string>('all');
@@ -424,7 +423,12 @@ export function ForumPage({
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [feedError, setFeedError] = useState('');
 
-  const [detail, setDetail] = useState<ForumPostDetail | ForumRestrictedPost | null>(null);
+  const feedTrackerRef = useRef(createLatestRequestTracker());
+  const detailTrackerRef = useRef(createLatestRequestTracker());
+  const activePostIdRef = useRef(postId);
+  const activeFeedRef = useRef<(() => Promise<void>) | null>(null);
+  const [loadedDetail, setDetail] = useState<ForumPostDetail | ForumRestrictedPost | null>(null);
+  const detail = loadedDetail?.id === postId ? loadedDetail : null;
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [commentSort, setCommentSort] = useState<'hot' | 'new'>('hot');
@@ -513,6 +517,8 @@ export function ForumPage({
   }, []);
 
   const loadFeed = useCallback(async () => {
+    if (activeFeedRef.current !== loadFeed) return;
+    const { seq, signal } = feedTrackerRef.current.start(true);
     setLoadingFeed(true);
     setFeedError('');
     try {
@@ -521,20 +527,26 @@ export function ForumPage({
       if (flairFilter !== 'all') qs.set('flair', flairFilter);
       qs.set('sort', sort);
       if (debouncedQuery) qs.set('q', debouncedQuery);
-      const data = await api<{ posts: ForumPostSummary[] }>(`/forum/posts?${qs.toString()}`);
-      setPosts(data.posts);
+      const data = await api<{ posts: ForumPostSummary[] }>(`/forum/posts?${qs.toString()}`, 'GET', undefined, signal);
+      if (feedTrackerRef.current.isCurrent(seq)) setPosts(data.posts);
     } catch (e) {
+      if (isAbortError(e) || !feedTrackerRef.current.isCurrent(seq)) return;
       setFeedError((e as Error).message);
     } finally {
-      setLoadingFeed(false);
+      if (feedTrackerRef.current.isCurrent(seq)) setLoadingFeed(false);
     }
   }, [activeBoardId, flairFilter, sort, debouncedQuery]);
 
   const loadDetail = useCallback(async (id: string) => {
+    if (activePostIdRef.current !== id) return;
+    const { seq, signal } = detailTrackerRef.current.start(true);
+    const current = () => detailTrackerRef.current.isCurrent(seq) && activePostIdRef.current === id;
+    setDetail(prev => prev?.id === id ? prev : null);
     setLoadingDetail(true);
     setDetailError('');
     try {
-      const data = await api<ForumPostDetail | ForumRestrictedPost>(`/forum/posts/${id}`);
+      const data = await api<ForumPostDetail | ForumRestrictedPost>(`/forum/posts/${id}`, 'GET', undefined, signal);
+      if (!current()) return;
       setDetail(data);
       if (!data.restricted) {
         setRootCommentAnon(Boolean(data.isMine && data.isAnonymous));
@@ -545,9 +557,10 @@ export function ForumPage({
         }).catch(() => {});
       }
     } catch (e) {
+      if (isAbortError(e) || !current()) return;
       setDetailError((e as Error).message);
     } finally {
-      setLoadingDetail(false);
+      if (current()) setLoadingDetail(false);
     }
   }, [guest]);
 
@@ -566,12 +579,29 @@ export function ForumPage({
 
   useEffect(() => {
     void loadBoards();
+    return () => {
+      activePostIdRef.current = undefined;
+      activeFeedRef.current = null;
+      feedTrackerRef.current.invalidate();
+      detailTrackerRef.current.invalidate();
+    };
   }, [loadBoards]);
 
   useEffect(() => {
+    if (activePostIdRef.current !== postId) {
+      setEditingPost(false);
+      setReplyingToId(null);
+      setRootCommentBody('');
+      setConfirmDelete(null);
+      setReportTarget(null);
+    }
+    activePostIdRef.current = postId;
+    activeFeedRef.current = postId ? null : loadFeed;
     if (postId) {
+      feedTrackerRef.current.invalidate();
       void loadDetail(postId);
     } else {
+      detailTrackerRef.current.invalidate();
       setDetail(null);
       void loadFeed();
     }
@@ -740,7 +770,7 @@ export function ForumPage({
   }
 
   async function handleAddComment(parentId: string | null, body: string, isAnonymous: boolean) {
-    if (!postId) return;
+    if (!postId || detail?.id !== postId) return;
     if (guest) {
       onRequireLogin?.();
       return;
@@ -750,6 +780,7 @@ export function ForumPage({
       body,
       isAnonymous,
     });
+    if (activePostIdRef.current !== updated.id) return;
     setDetail(updated);
     notify(ui('回覆已送出'));
   }
@@ -760,7 +791,7 @@ export function ForumPage({
     setSubmittingComment(true);
     try {
       await handleAddComment(null, rootCommentBody.trim(), rootCommentAnon);
-      setRootCommentBody('');
+      if (activePostIdRef.current === postId) setRootCommentBody('');
     } catch (err) {
       notify((err as Error).message, 'error');
     } finally {
@@ -796,6 +827,7 @@ export function ForumPage({
     try {
       if (target.kind === 'post') {
         await api(`/forum/posts/${target.id}`, 'DELETE');
+        if (activePostIdRef.current !== target.id) return;
         notify(ui('帖子已刪除'));
         navigate('/forum');
       } else {
@@ -818,6 +850,7 @@ export function ForumPage({
         body: editBody.trim(),
         visibility: editVisibility,
       });
+      if (activePostIdRef.current !== updated.id) return;
       setDetail(updated);
       setEditingPost(false);
       notify(ui('已更新帖子內容'));
@@ -1199,7 +1232,7 @@ export function ForumPage({
                 <Skeleton rows={4} />
               ) : detailError ? (
                 <NetworkError error={detailError} retry={() => void loadDetail(postId)} />
-              ) : !detail ? null : detail.restricted ? (
+              ) : !detail || detail.id !== postId ? null : detail.restricted ? (
                 <section className="card forum-restricted-card">
                   <span className="empty-icon"><Icon name="lock" size={28} /></span>
                   <h2>{ui('此討論帖設為「僅登入同學可見」')}</h2>

@@ -14,7 +14,7 @@ type FocusValue = ReturnType<typeof useFocusContext>;
 export function createFocusViews(useFocus: typeof useFocusContext, formatAwayDuration: (seconds: number) => string) {
   function FocusPill() {
     useInterfaceLanguage();
-    const {db, applyTask, refresh, toast} = useApp();
+    const {db, applyTask, refreshStudent, toast} = useApp();
     const {session, completed, remaining, running, isOpenActive, pause, resume, stop, setImmersive, dismissCompleted} = useFocus();
     if (isOpenActive || completed?.mode === 'open' || (!session && !completed)) return null;
     if (!session && completed) {
@@ -26,7 +26,7 @@ export function createFocusViews(useFocus: typeof useFocusContext, formatAwayDur
         try {
           const saved = await api<Task>(`/tasks/${pendingTask.id}`, 'PATCH', {status: 'done'});
           applyTask(saved);
-          void refresh().catch(() => {});
+          void refreshStudent().catch(() => {});
           toast('又完成了一小步！');
         } catch (err) {
           applyTask(pendingTask);

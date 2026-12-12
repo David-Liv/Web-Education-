@@ -330,3 +330,15 @@ test('Harness 护栏 10（后端锁号唯一性与论坛正白名单权限护栏
   assert.match(forum, /\bforumPermissions\s*\(user\)/);
   assert.doesNotMatch(forum, /\buser\s*\.\s*role\s*[!=]==?\s*['"]student['"]/);
 });
+
+test('Harness 护栏 11（首屏轻量化与目录解耦护栏）', () => {
+  assertRatchet({
+    name: 'STATIC_CATALOG_IMPORT_RATCHET',
+    files: walkSrcImplFiles(),
+    exempt: rel => rel.startsWith('data/'),
+    countInFile: content => (content.match(/from\s+['"][^'"]*data\/(?:catalog|programmes)(?:\.ts)?['"]/g) ?? []).length,
+    baseline: {},
+    remediation:
+      '静态导入 data/catalog 或 data/programmes 会把 435 条 JUPAS 课程记录（1.37 MB）打进入口包。请导入轻量的 src/data/subjects.ts，或从 useApp() 读取运行时 catalog。',
+  });
+});

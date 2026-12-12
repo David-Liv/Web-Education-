@@ -49,7 +49,7 @@ function greeting(name: string) {
 
 export function Dashboard() {
     useInterfaceLanguage();
-    const { db, billing, catalog, applyTask, refresh, toast } = useApp();
+    const { db, billing, catalog, applyTask, refreshStudent, toast } = useApp();
     const focus = useFocus();
     const navigate = useNavigate();
     const [report, setReport] = useState(false);
@@ -85,7 +85,7 @@ export function Dashboard() {
         try {
             const saved = await api<Task>(`/tasks/${task.id}`, 'PATCH', { status: nextStatus });
             applyTask(saved);
-            void refresh().catch(() => { });
+            void refreshStudent().catch(() => { });
             if (isUndo) {
                 toast('已恢復任務');
             } else if (nextStatus === 'done') {

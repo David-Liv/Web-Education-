@@ -11,7 +11,11 @@ import {recordLearning,reject} from './learning.ts';
 import {checkMath} from './quadratic-practice.ts';
 
 export async function practiceRoutes(store:Store,identity:Identity,path:string,method:string,input:any,send:(v:any,status?:number)=>void,res:ServerResponse,signal:AbortSignal,origin?:string){
- const change=<T>(fn:(d:StudentState)=>T|Promise<T>)=>store.transaction(async()=>{const d=await store.state(identity.id),value=await fn(d);await store.save(identity.id,d);return value});
+ const change=<T>(fn:(d:StudentState)=>T|Promise<T>, shouldSave:(value:T)=>boolean=()=>true)=>store.transaction(async()=>{
+  const d=await store.state(identity.id),value=await fn(d);
+  if(shouldSave(value))await store.save(identity.id,d);
+  return value;
+ });
  const pdf=path.match(/^\/studio\/quizzes\/([^/]+)\/pdf$/);
  if(pdf&&method==='GET'){
   const data=await store.state(identity.id),q=data.studio?.quizzes.find(q=>q.id===pdf[1])??reject('找不到練習包',404);
@@ -26,7 +30,25 @@ export async function practiceRoutes(store:Store,identity:Identity,path:string,m
  }
  const chatMatch=path.match(/^\/learning\/chats\/([^/]+)\/questions$/);
  if(chatMatch&&method==='GET'){
-  send(await change(async d=>{const chat=d.chats.find(c=>c.id===chatMatch[1])??reject('對話不存在',404);for(const m of chat.messages.filter(m=>m.role==='assistant'&&m.status==='complete')){if(m.documentId){const doc=await readDocument(store,identity.id,chat,m.documentId);registerChatQuestions(d,chat,m.id,doc.content,m.documentId)}else registerChatQuestions(d,chat,m.id,m.content)}return learningView(d).items.filter(q=>q.source.chatId===chat.id)}));return true;
+  const inspect = async (data: StudentState) => {
+   const chat = data.chats.find(c => c.id === chatMatch[1]) ?? reject('對話不存在', 404);
+   if (chat.topicId !== 'maths-quadratic') return { added: false, items: [] };
+   const before = practiceState(data).items.length;
+   for (const message of chat.messages) {
+    if (message.role !== 'assistant' || message.status !== 'complete') continue;
+    const content = message.documentId
+     ? (await readDocument(store, identity.id, chat, message.documentId)).content
+     : message.content;
+    registerChatQuestions(data, chat, message.id, content, message.documentId);
+   }
+   const items = learningView(data).items.filter(q => q.source.chatId === chat.id);
+   return { added: practiceState(data).items.length > before, items };
+  };
+  const data = await store.state(identity.id);
+  const result = await inspect(data);
+  // Recheck under the row lock in case another request already hydrated this chat.
+  send(result.added ? (await change(inspect, current => current.added)).items : result.items);
+  return true;
  }
  const assist=path.match(/^\/learning\/items\/([^/]+)\/assist$/);
  if(assist&&method==='POST'){

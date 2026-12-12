@@ -126,7 +126,7 @@ export function MediaInput({ onAttached, allowImage = true }: {
     allowImage?: boolean;
 }) {
     useInterfaceLanguage();
-    const { mutate, toast, refresh } = useApp();
+    const { mutate, toast, refreshStudent } = useApp();
     const input = useRef<HTMLInputElement>(null);
     const recorder = useRef<MediaRecorder | null>(null);
     const stream = useRef<MediaStream | null>(null);
@@ -142,7 +142,7 @@ export function MediaInput({ onAttached, allowImage = true }: {
         if (!realMode)
             await mutate('/attachments', 'POST', attachment);
         else
-            await refresh();
+            await refreshStudent();
         onAttached(attachment);
         toast(realMode ? '附件已保存至你的帳戶' : '附件已保存在本機');
     }

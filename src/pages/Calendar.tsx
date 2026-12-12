@@ -13,7 +13,7 @@ import {useCalendarDrag} from '../useCalendarDrag';
 import type { PlanPreview, Task } from '../types';
 export function CalendarPage() {
     useInterfaceLanguage();
-    const { db, billing, catalog, mutate, toast,applyTask,refresh } = useApp();
+    const { db, billing, catalog, mutate, toast,applyTask,refreshStudent } = useApp();
     const navigate = useNavigate();
     const canAiPlan = !realMode || hasPlanFeature(billing?.account.plan, 'ai-plan', db.pilot?.identity.role);
     const canAdvCalendar = !realMode || hasPlanFeature(billing?.account.plan, 'calendar-advanced', db.pilot?.identity.role);
@@ -75,12 +75,12 @@ export function CalendarPage() {
         const updated=await api<Task>(`/tasks/${original.id}`,'PATCH',{...to,moveFrom:calendarOrigin(original)});
         applyTask(updated);
         // An acknowledged save remains saved even if the follow-up refresh fails.
-        try{await refresh()}catch{}
+        try{await refreshStudent()}catch{}
         if(mounted.current){
           if(undo)toast('已撤銷移動','success',{duration:3000});
           else{const expires=Date.now()+3000;undoNotice.current=toast('已更新安排','success',{duration:3000,action:{label:'撤銷',run:()=>{if(Date.now()<expires)void moveTask(updated,{date:original.date,start:original.start},true)}}})}
         }
-      }catch(e){if(mounted.current)toast((e as Error).message,'error');void refresh().catch(()=>{})}
+      }catch(e){if(mounted.current)toast((e as Error).message,'error');void refreshStudent().catch(()=>{})}
       finally{saving.current=false;if(mounted.current)setPendingMove(null)}
     };
     const drag=useCalendarDrag({scroll,disabled:!!pendingMove||!canAdvCalendar,validate:(task,to)=>calendarMoveIssue(currentDb.current.tasks.find(t=>t.id===task.id)??task,calendarOrigin(task),to,currentDb.current),move:(task,to)=>void moveTask(task,to)});
