@@ -1,3 +1,4 @@
+import { PG_LOCKS, acquirePgAdvisoryLock } from './locks.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { Store, ModelConfig } from './store.ts';
@@ -108,8 +109,19 @@ function combinedTokens(logs: UsageLog[]): TokenUsage {
   const sum = (key: keyof TokenUsage) => logs.length && logs.every(l => l.tokens[key] !== null) ? logs.reduce((s, l) => s + l.tokens[key]!, 0) : null;
   return { input: sum('input'), output: sum('output'), total: sum('total') };
 }
-interface Operation extends CreditUsage { signature: string; result?: string; source: { path: string; requestId: string }; platform: boolean }
-interface UsageContext { billing: Billing; identity: Identity; id: string; signature: string; source: Operation['source']; modelPurpose: ModelPurpose; platform: boolean; op?: Operation; logs: UsageLog[]; discarded: boolean; completed: boolean; signal: AbortSignal; deferCheckpoint?: boolean; retry?: boolean }
+export const DEFAULT_RESERVATION_TTL_MS = 10 * 60000;
+interface Operation extends CreditUsage { expiresAt?: string; runId?: string; signature: string; result?: string; source: { path: string; requestId: string }; platform: boolean }
+interface UsageContext { leaseMs?: number; runId?: string; billing: Billing; identity: Identity; id: string; signature: string; source: Operation['source']; modelPurpose: ModelPurpose; platform: boolean; op?: Operation; logs: UsageLog[]; discarded: boolean; completed: boolean; signal: AbortSignal; deferCheckpoint?: boolean; retry?: boolean }
+function isReservationActive(op: Operation, nowMs: number): boolean {
+  const expires = op.expiresAt ? Date.parse(op.expiresAt) : NaN;
+  if (Number.isFinite(expires)) return expires > nowMs;
+  return Date.parse(op.updatedAt || op.createdAt) + DEFAULT_RESERVATION_TTL_MS > nowMs;
+}
+
+function belongsToOtherRun(op: Operation, runId?: string): boolean {
+  return Boolean(runId && op.runId && runId !== op.runId);
+}
+
 const context = new AsyncLocalStorage<UsageContext>();
 export function discardUsage() { const ctx = context.getStore(); if (ctx) ctx.discarded = true; }
 // Chat metadata and hidden drafts are not student deliveries.
@@ -137,15 +149,16 @@ export async function recordProvider(log: Omit<UsageLog, 'id' | 'userId' | 'user
 export async function finishUsage(result: unknown, status = 200) {
   const ctx = context.getStore(); if (!ctx || ctx.completed || !ctx.op) return;
   const usable = status < 400 && !ctx.discarded && ctx.logs.some(l => l.status === 'success');
-  await ctx.billing.settle(ctx.identity.id, ctx.id, usable, result, ctx.logs, usable ? undefined : 'No usable AI result delivered'); ctx.completed = true;
+  await ctx.billing.settle(ctx.identity.id, ctx.id, usable, result, ctx.logs, usable ? undefined : 'No usable AI result delivered', ctx.runId); ctx.completed = true;
 }
 // Store.save calls this inside the same short transaction as the learning result.
 // A crash after commit can lose the replay cache, but cannot refund a saved result.
 export async function checkpointUsage(store: Store, userId: string) {
   const ctx = context.getStore();
   if (!ctx || ctx.deferCheckpoint || ctx.billing.store !== store || ctx.identity.id !== userId || !ctx.op || ctx.discarded || ctx.signal.aborted || !ctx.logs.some(l => l.status === 'success')) return;
-  const row = await store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?').get(ctx.id, userId);
-  if (!row) return; const op: Operation = JSON.parse(row.body); if (op.status !== 'held') return;
+  const lock = store.db.kind === 'postgres' ? ' FOR UPDATE' : '';
+  const row = await store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?' + lock).get(ctx.id, userId);
+  if (!row) return; const op: Operation = JSON.parse(row.body); if (op.status !== 'held' || belongsToOtherRun(op, ctx.runId)) return;
   op.status = 'charged'; op.updatedAt = ctx.billing.now().toISOString(); op.tokens = combinedTokens(ctx.logs); op.reason = 'Learning result saved atomically';
   await store.db.prepare('UPDATE credit_operations SET status=?,body=? WHERE id=?').run(op.status, JSON.stringify(op), ctx.id);
 }
@@ -195,11 +208,12 @@ export class Billing {
   private async operations(userId: string, period?: string): Promise<Operation[]> { const rows = await this.store.db.prepare('SELECT body FROM credit_operations WHERE user_id=?' + (period ? ' AND period=?' : '') + ' ORDER BY created_at DESC').all(...(period ? [userId, period] : [userId])); return rows.map(r => JSON.parse(r.body)); }
   private async putOperation(op: Operation, userId: string) { await this.store.db.prepare('INSERT INTO credit_operations VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,body=excluded.body').run(op.id, userId, op.period, op.status, op.createdAt, JSON.stringify(op)); }
   private async recover(userId: string) {
-    const stale = (await this.operations(userId)).filter(o => o.status === 'held' && Date.parse(o.createdAt) < this.now().getTime() - 10 * 60000);
+    const stale = (await this.operations(userId)).filter(o => o.status === 'held' && !isReservationActive(o, this.now().getTime()));
     if (!stale.length) return;
     for (const op of stale) {
       op.status = 'released'; op.updatedAt = this.now().toISOString(); op.reason = 'Expired reservation; no committed delivery checkpoint';
-      await this.putOperation(op, userId);
+      await this.store.db.prepare("UPDATE credit_operations SET status=?,body=? WHERE id=? AND user_id=? AND status='held'")
+        .run(op.status, JSON.stringify(op), op.id, userId);
     }
   }
   async hasFeature(identity: Identity, feature: PlanFeature): Promise<boolean> {
@@ -240,7 +254,7 @@ export class Billing {
       const weeklyHeld = weekOps.filter(o => o.status === 'held').reduce((s, o) => s + o.cost, 0);
       const weeklyAvailable = weeklyCap === null ? null : Math.max(0, weeklyCap - weeklySpent - weeklyHeld);
       const orders = (await this.store.db.prepare('SELECT body FROM billing_orders WHERE user_id=? ORDER BY created_at DESC').all(userId)).map(r => JSON.parse(r.body));
-      const usage = ops.slice(0, 100).map(({ signature, result, source, platform, ...op }) => op);
+      const usage = ops.slice(0, 100).map(({ signature, result, source, platform, runId, expiresAt, ...op }) => op);
       return {
         account,
         policy,
@@ -287,7 +301,7 @@ export class Billing {
       const rule = input.plans[id];
       if (rule.defaultModels && modelPurposes.some(k => !rule.models.includes(rule.defaultModels![k]))) reject('請為每個用途選擇套餐允許的預設模型');
     }
-    return this.store.transaction(async () => { if(this.store.db.kind==='postgres')await this.store.db.exec('SELECT pg_advisory_xact_lock(1784236904)'); const old = await this.policy(); if (input.version !== old.version) reject('設定已更新，請重新載入', 409, 'STALE_POLICY'); const next = migrateModelPolicy({ version: old.version + 1, schemaVersion: CURRENT_POLICY_SCHEMA, plans: input.plans, models: input.models, reviewModel: input.reviewModel ?? old.reviewModel }); await this.store.db.prepare("INSERT INTO settings VALUES('billing-policy',?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(JSON.stringify(next)); await this.audit(actor, 'policy', old, next); return next; });
+    return this.store.transaction(async () => { await acquirePgAdvisoryLock(this.store.db, PG_LOCKS.BILLING_POLICY); const old = await this.policy(); if (input.version !== old.version) reject('設定已更新，請重新載入', 409, 'STALE_POLICY'); const next = migrateModelPolicy({ version: old.version + 1, schemaVersion: CURRENT_POLICY_SCHEMA, plans: input.plans, models: input.models, reviewModel: input.reviewModel ?? old.reviewModel }); await this.store.db.prepare("INSERT INTO settings VALUES('billing-policy',?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(JSON.stringify(next)); await this.audit(actor, 'policy', old, next); return next; });
   }
   async adminAccount(actor: string, userId: string, plan: PlanId) { if (!plans.includes(plan)) reject('套餐無效'); if (!await this.store.db.prepare('SELECT id FROM users WHERE id=?').get(userId)) reject('帳戶不存在', 404); return this.store.transaction(async () => { const before = await this.account(userId), next: BillingAccount = { ...before, plan, carryover: plan === 'Free' ? 0 : (before.carryover ?? 0), pendingPlan: null, renewal: true, model: '', models: purposeModels(''), updatedAt: this.now().toISOString() }; await this.saveAccount(userId, next); await this.audit(actor, 'account:' + userId, before, next); return { ok: true }; }); }
   async subscription(userId: string, action: string) { return this.store.transaction(async () => { const a = await this.account(userId); if (action === 'cancel') { a.renewal = false; a.pendingPlan = 'Free'; } else if (action === 'restore') { a.renewal = true; a.pendingPlan = null; } else reject('訂閱操作無效'); a.updatedAt = this.now().toISOString(); await this.saveAccount(userId, a); await this.audit(userId, action, null, a); return { ok: true }; }); }
@@ -374,12 +388,28 @@ export class Billing {
         const weeklyCommitted = ops.filter(o => o.status !== 'released' && !o.platform && Date.parse(o.createdAt) >= weekCutoff).reduce((sum, o) => sum + o.cost, 0);
         if (weeklyCommitted + cost > weeklyCap) reject('已達本週（7 天）免費額度上限；可稍後再試或升級 Plus 解除週限額', 402, 'WEEKLY_CREDIT_LIMIT');
       }
-      const stamp = this.now().toISOString(), op: Operation = { id: ctx.id, period: a.period, status: 'held', cost, createdAt: snapshot?.createdAt ?? stamp, updatedAt: stamp, purpose: ctx.source.path, model, plan: ctx.platform ? 'Platform' : snapshot?.plan ?? a.plan, signature: ctx.signature, tokens: emptyTokens(), source: ctx.source, platform: ctx.platform };
+      const nowMs = this.now().getTime();
+      const leaseMs = Math.max(DEFAULT_RESERVATION_TTL_MS, ctx.leaseMs ?? DEFAULT_RESERVATION_TTL_MS);
+      const stamp = new Date(nowMs).toISOString();
+      const op: Operation = { id: ctx.id, runId: ctx.runId, expiresAt: new Date(nowMs + leaseMs).toISOString(), period: a.period, status: 'held', cost, createdAt: snapshot?.createdAt ?? stamp, updatedAt: stamp, purpose: ctx.source.path, model, plan: ctx.platform ? 'Platform' : snapshot?.plan ?? a.plan, signature: ctx.signature, tokens: emptyTokens(), source: ctx.source, platform: ctx.platform };
       await this.putOperation(op, ctx.identity.id); return op;
     });
   }
-  async settle(userId: string, id: string, success: boolean, result: unknown, logs: UsageLog[], reason?: string) {
-    await this.store.transaction(async () => { await this.account(userId); const row = await this.store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?').get(id, userId); if (!row) return; const op: Operation = JSON.parse(row.body); if (op.status === 'released' || op.status === 'charged' && (!success || op.result)) return; op.status = success ? 'charged' : 'released'; op.updatedAt = this.now().toISOString(); op.tokens = combinedTokens(logs); op.reason = reason; if (success) op.result = this.store.encrypt(JSON.stringify(result)); await this.putOperation(op, userId); });
+  async settle(userId: string, id: string, success: boolean, result: unknown, logs: UsageLog[], reason?: string, runId?: string) {
+    await this.store.transaction(async () => {
+      await this.account(userId);
+      const lock = this.store.db.kind === 'postgres' ? ' FOR UPDATE' : '';
+      const row = await this.store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?' + lock).get(id, userId);
+      if (!row) return;
+      const op: Operation = JSON.parse(row.body);
+      if (belongsToOtherRun(op, runId) || op.status === 'released' || op.status === 'charged' && (!success || op.result)) return;
+      op.status = success ? 'charged' : 'released';
+      op.updatedAt = this.now().toISOString();
+      op.tokens = combinedTokens(logs);
+      op.reason = reason;
+      if (success) op.result = this.store.encrypt(JSON.stringify(result));
+      await this.putOperation(op, userId);
+    });
   }
   async log(row: UsageLog, content: string) {
     await this.store.db.prepare('INSERT INTO ai_usage_logs VALUES(?,?,?,?,?,?,?)').run(row.id, row.userId, row.operationId, row.at, row.status, JSON.stringify(row), this.store.encrypt(content.slice(0, 30000)));
@@ -407,25 +437,68 @@ export class Billing {
     const op = await this.store.db.prepare('SELECT status,body FROM credit_operations WHERE id=?').get(item.operation_id);
     return { ...JSON.parse(item.body), settlement: op?.status, credit: op ? JSON.parse(op.body).cost : 0, ...(exportContent ? { response: this.store.decrypt(item.content) } : {}) };
   }
-  async retryChat(identity: Identity, operationId: string, signal: AbortSignal, work:()=>Promise<unknown>) {
+  async retryChat(identity: Identity, operationId: string, signal: AbortSignal, work:()=>Promise<unknown>, leaseMs?: number) {
     const row=await this.store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?').get(operationId,identity.id);
     if(!row)reject('找不到原來的聊天操作',404);
     const op:Operation=JSON.parse(row.body);
-    if(!/^\/chats\/[^/]+\/messages$/.test(op.source.path)||op.status==='held')reject('原操作仍在處理，請稍候',409);
+    if(!/^\/chats\/[^/]+\/messages$/.test(op.source.path)||(op.status==='held' && isReservationActive(op, this.now().getTime())))reject('原操作仍在處理，請稍候',409);
     const previous=await this.store.db.prepare('SELECT body FROM ai_usage_logs WHERE operation_id=? AND user_id=? ORDER BY started_at').all(operationId,identity.id);
-    const ctx:UsageContext={billing:this,identity,id:op.id,signature:op.signature,source:op.source,modelPurpose:'chat',platform:op.platform,logs:previous.map(r=>JSON.parse(r.body)),discarded:false,completed:false,signal,deferCheckpoint:true,retry:true};
+    const ctx:UsageContext={billing:this,identity,id:op.id,signature:op.signature,source:op.source,modelPurpose:'chat',platform:op.platform,logs:previous.map(r=>JSON.parse(r.body)),discarded:false,completed:false,signal,leaseMs,runId:crypto.randomUUID(),deferCheckpoint:true,retry:true};
     // Paid partial deliveries remain paid once. A previously refunded operation
     // must acquire its original reservation again before any new provider call.
     ctx.op=op.status==='charged'?op:await this.reserve(ctx,op.model,op);
-    await context.run(ctx,async()=>{try{const result=await work();await finishUsage(result)}catch(e){await this.settle(identity.id,op.id,false,null,ctx.logs,'Retry did not deliver content');throw e}finally{
-      await this.store.transaction(async()=>{const current=await this.store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?').get(op.id,identity.id);if(current){const rows=await this.store.db.prepare('SELECT body FROM ai_usage_logs WHERE operation_id=? AND user_id=? ORDER BY started_at').all(op.id,identity.id);const value:Operation=JSON.parse(current.body);value.tokens=combinedTokens(rows.map(r=>JSON.parse(r.body)));await this.putOperation(value,identity.id)}});
-    }});
+    await context.run(ctx, async () => {
+      try {
+        const result = await work();
+        await finishUsage(result);
+      } catch (error) {
+        await this.settle(identity.id, op.id, false, null, ctx.logs, 'Retry did not deliver content', ctx.runId);
+        throw error;
+      } finally {
+        await this.store.transaction(async () => {
+          await this.account(identity.id);
+          const current = await this.store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?').get(op.id, identity.id);
+          if (!current) return;
+          const value: Operation = JSON.parse(current.body);
+          if (belongsToOtherRun(value, ctx.op?.runId)) return;
+          const rows = await this.store.db.prepare('SELECT body FROM ai_usage_logs WHERE operation_id=? AND user_id=? ORDER BY started_at').all(op.id, identity.id);
+          value.tokens = combinedTokens(rows.map(r => JSON.parse(r.body)));
+          await this.putOperation(value, identity.id);
+        });
+      }
+    });
   }
-  async run(identity: Identity, path: string, input: any, key: string, signal: AbortSignal, work: (send: (data: unknown, status?: number) => void) => Promise<void>, deliver: (data: any, status: number) => void) {
-    const requestId = String(input.requestId ?? input.previewId ?? key), id = hash(identity.id + ':' + path + ':' + requestId), signature = hash(JSON.stringify(input));
+  async run<T = unknown>(
+    identity: Identity, path: string, input: unknown, key: string, signal: AbortSignal,
+    work: (send: (data: T, status?: number) => void) => Promise<void>,
+    deliver: (data: T, status: number) => void, leaseMs?: number,
+  ) {
+    const ids = input as { requestId?: unknown; previewId?: unknown };
+    const requestId = String(ids.requestId ?? ids.previewId ?? key), id = hash(identity.id + ':' + path + ':' + requestId), signature = hash(JSON.stringify(input));
     const previous = await this.store.db.prepare('SELECT body FROM credit_operations WHERE id=? AND user_id=?').get(id, identity.id);
-    if (previous) { const op: Operation = JSON.parse(previous.body); if(op.status==='held'&&Date.parse(op.createdAt)>this.now().getTime()-10*60000)reject('此 AI 操作仍在處理，請稍候',409,'AI_IN_PROGRESS'); if (op.signature !== signature) reject('AI 請求 ID 已用於不同內容', 409, 'REQUEST_CONFLICT'); if (op.status === 'charged' && op.result) { const saved = JSON.parse(this.store.decrypt(op.result)); deliver(saved.data, saved.status); return; } }
-    const ctx: UsageContext = { billing: this, identity, id, signature, source: { path, requestId }, modelPurpose: requestModelPurpose(path, input), platform: isPlatformAiRoute(path), logs: [], discarded: false, completed: false, signal };
-    await context.run(ctx, async () => { let response: { data: unknown; status: number } | undefined; try { await work((data, status = 200) => { response = { data, status }; }); if (response) { await finishUsage(response, response.status); deliver(response.data, response.status); } } catch (e) { if (ctx.op && !ctx.completed) await this.settle(identity.id, id, false, null, ctx.logs, (e as Error).message); throw e; } });
+    if (previous) {
+      const op: Operation = JSON.parse(previous.body);
+      if (op.status === 'held' && isReservationActive(op, this.now().getTime())) reject('此 AI 操作仍在處理，請稍候', 409, 'AI_IN_PROGRESS');
+      if (op.signature !== signature) reject('AI 請求 ID 已用於不同內容', 409, 'REQUEST_CONFLICT');
+      if (op.status === 'charged' && op.result) {
+        const saved = JSON.parse(this.store.decrypt(op.result));
+        deliver(saved.data, saved.status);
+        return;
+      }
+    }
+    const ctx: UsageContext = { billing: this, identity, id, signature, source: { path, requestId }, modelPurpose: requestModelPurpose(path, input), platform: isPlatformAiRoute(path), logs: [], discarded: false, completed: false, signal, leaseMs, runId: crypto.randomUUID() };
+    await context.run(ctx, async () => {
+      let response: { data: T; status: number } | undefined;
+      try {
+        await work((data, status = 200) => { response = { data, status }; });
+        if (response) {
+          await finishUsage(response, response.status);
+          deliver(response.data, response.status);
+        }
+      } catch (error) {
+        if (ctx.op && !ctx.completed) await this.settle(identity.id, id, false, null, ctx.logs, (error as Error).message, ctx.runId);
+        throw error;
+      }
+    });
   }
 }

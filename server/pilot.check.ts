@@ -308,6 +308,9 @@ test('Google Apps Script email OTP supports passcode/open registration, Gmail ca
     assert.equal((await call('/auth/register/code','','POST',{email:'Student.One+dse@gmail.com',passcode:'DSE2028-CLASS'})).status,200);
     assert.equal((await call('/auth/register/code','','POST',{email:'studentone@gmail.com',passcode:'DSE2028-CLASS'})).status,429);
     const otp1=codeFromLastMail();
+    const taken=await call('/auth/register','','POST',{email:'Student.One+dse@gmail.com',passcode:'DSE2028-CLASS',code:otp1,username:'developer',name:'陳同學',password:'student-pass-123'});
+    assert.equal(taken.status,409);
+    assert.equal(taken.data.error.code,'USERNAME_TAKEN');
     const reg=await call('/auth/register','','POST',{email:'Student.One+dse@gmail.com',passcode:'DSE2028-CLASS',code:otp1,username:'stu_one',name:'陳同學',password:'student-pass-123'});
     assert.equal(reg.status,201);assert.equal(reg.data.role,'student');assert.ok(reg.cookie);
     assert.match(reg.headers.get('set-cookie')??'',/HttpOnly; SameSite=Strict/);
@@ -329,12 +332,18 @@ test('Google Apps Script email OTP supports passcode/open registration, Gmail ca
 
     assert.equal((await call('/auth/reset/code','','POST',{email:'studentone@gmail.com'})).status,200);
     for(let i=0;i<4;i++)assert.equal((await call('/auth/reset','','POST',{email:'studentone@gmail.com',code:'000000',password:'new-student-pass-456'})).status,400);
-    assert.equal((await call('/auth/reset','','POST',{email:'studentone@gmail.com',code:'000000',password:'new-student-pass-456'})).status,429);
+    const locked=await call('/auth/reset','','POST',{email:'studentone@gmail.com',code:'000000',password:'new-student-pass-456'});
+    assert.equal(locked.status,429);
+    assert.equal(locked.data.error.code,'OTP_MAX_ATTEMPTS');
+    const expired=await call('/auth/reset','','POST',{email:'studentone@gmail.com',code:codeFromLastMail(),password:'new-student-pass-456'});
+    assert.equal(expired.data.error.code,'OTP_EXPIRED');
 
     const manual=await student();
     assert.equal((await call('/auth/email/code',manual.cookie,'POST',{email:'manual.student@outlook.com'})).status,200);
     const bindOtp=codeFromLastMail();
-    assert.equal((await call('/auth/email/bind',manual.cookie,'POST',{email:'manual.student@outlook.com',code:bindOtp})).status,200);
+    const bindings=await Promise.all([1,2].map(()=>call('/auth/email/bind',manual.cookie,'POST',{email:'manual.student@outlook.com',code:bindOtp})));
+    assert.deepEqual(bindings.map(r=>r.status).sort(),[200,400]);
+    assert.equal(bindings.find(r=>r.status===400)?.data.error.code,'OTP_EXPIRED');
     assert.equal((await call('/auth/email',manual.cookie)).data.email,'manual.student@outlook.com');
 
     assert.equal((await call('/auth/reset/code','','POST',{email:'manual.student@outlook.com'})).status,200);

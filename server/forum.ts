@@ -1,3 +1,4 @@
+import { PG_LOCKS, acquirePgAdvisoryLock, acquirePgKeyedLock } from './locks.ts';
 import { createHash } from 'node:crypto';
 import type { Store } from './store.ts';
 import type { Identity } from '../src/pilot-types.ts';
@@ -30,6 +31,26 @@ import type {
   ForumSort,
   ForumVisibility,
 } from '../src/forum-types.ts';
+
+export interface ForumRolePolicy {
+  canModerate: boolean;
+  isDeveloper: boolean;
+  canUseReservedNickname: boolean;
+  canUseOfficialFlair: boolean;
+  canMarkOfficial: boolean;
+  canCommentLocked: boolean;
+}
+
+const FORUM_ROLE_POLICY: Record<Identity['role'], ForumRolePolicy> = {
+  developer: { canModerate: true, isDeveloper: true, canUseReservedNickname: true, canUseOfficialFlair: true, canMarkOfficial: true, canCommentLocked: true },
+  reviewer: { canModerate: true, isDeveloper: false, canUseReservedNickname: true, canUseOfficialFlair: true, canMarkOfficial: true, canCommentLocked: true },
+  student: { canModerate: false, isDeveloper: false, canUseReservedNickname: false, canUseOfficialFlair: false, canMarkOfficial: false, canCommentLocked: false },
+  partner: { canModerate: false, isDeveloper: false, canUseReservedNickname: false, canUseOfficialFlair: false, canMarkOfficial: false, canCommentLocked: false },
+};
+
+export function forumPermissions(identity: Identity | null): ForumRolePolicy {
+  return { ...FORUM_ROLE_POLICY[identity?.role ?? 'student'] };
+}
 
 const FORUM_SEED_KEY = 'forum:starter-v1';
 const RESERVED_NICKNAMES = /官方|管理員|管理员|版主|學序團隊|学序团队|hokse\s*official|admin|moderator|匿名同學|匿名同学|匿名樓主|匿名楼主/iu;
@@ -173,8 +194,8 @@ export class ForumService {
       nickname: String(row?.nickname ?? this.defaultNickname(user.id)),
       mutedUntil: activeMute,
       muteReason: activeMute ? String(row?.mute_reason ?? '') || null : null,
-      canModerate: user.role === 'developer' || user.role === 'reviewer',
-      isDeveloper: user.role === 'developer',
+      canModerate: forumPermissions(user).canModerate,
+      isDeveloper: forumPermissions(user).isDeveloper,
     };
   }
 
@@ -191,7 +212,7 @@ export class ForumService {
     await this.assertNotMuted(user);
     const nickname = String(rawNickname ?? '').replace(/[\r\n\t]+/g, ' ').trim();
     if (nickname.length < 2 || nickname.length > 20) fail('論壇暱稱須為 2 至 20 個字元');
-    if (user.role === 'student' && RESERVED_NICKNAMES.test(nickname)) fail('此暱稱包含保留字詞，請換一個輕鬆的稱呼');
+    if (!forumPermissions(user).canUseReservedNickname && RESERVED_NICKNAMES.test(nickname)) fail('此暱稱包含保留字詞，請換一個輕鬆的稱呼');
     const conflict = await this.store.db.prepare(
       'SELECT user_id FROM forum_profiles WHERE LOWER(nickname)=LOWER(?) AND user_id<>?',
     ).get(nickname, user.id);
@@ -403,7 +424,7 @@ export class ForumService {
   async getPost(viewer: Identity | null, postId: string): Promise<ForumPostDetail | ForumRestrictedPost> {
     const row = await this.store.db.prepare('SELECT * FROM forum_posts WHERE id=?').get(postId);
     if (!row || row.status === 'deleted') fail('找不到這則討論帖', 404, 'NOT_FOUND');
-    const isMod = Boolean(viewer && (viewer.role === 'developer' || viewer.role === 'reviewer'));
+    const isMod = forumPermissions(viewer).canModerate;
     const isAuthor = Boolean(viewer && row.author_id && viewer.id === String(row.author_id));
     if (row.status === 'auto_hidden' && !isMod && !isAuthor) {
       fail('此帖子因收到多宗舉報，正待版務復核', 404, 'HIDDEN_PENDING_REVIEW');
@@ -580,9 +601,7 @@ export class ForumService {
     const now = new Date().toISOString();
     const staleCutoff = new Date(Date.now() - 86400000).toISOString();
     await this.store.transaction(async () => {
-      if (this.store.db.kind === 'postgres') {
-        await this.store.db.exec('SELECT pg_advisory_xact_lock(1784236904)');
-      }
+      await acquirePgAdvisoryLock(this.store.db, PG_LOCKS.FORUM_IMAGES);
       await this.store.db.prepare('DELETE FROM forum_images WHERE post_id IS NULL AND created_at < ?').run(staleCutoff);
       const draftCount = Number(
         (await this.store.db.prepare('SELECT COUNT(*) AS n FROM forum_images WHERE author_id=? AND post_id IS NULL').get(user.id))?.n ?? 0,
@@ -610,7 +629,7 @@ export class ForumService {
     }
     const post = await this.store.db.prepare('SELECT visibility,status,author_id FROM forum_posts WHERE id=?').get(String(img.post_id));
     if (!post || post.status === 'deleted') fail('找不到圖片所屬帖子', 404, 'NOT_FOUND');
-    const isMod = Boolean(viewer && (viewer.role === 'developer' || viewer.role === 'reviewer'));
+    const isMod = forumPermissions(viewer).canModerate;
     const isAuthor = Boolean(viewer && post.author_id && viewer.id === String(post.author_id));
     if (post.status === 'auto_hidden' && !isMod && !isAuthor) fail('圖片暫不可見', 404, 'HIDDEN');
     if (post.visibility === 'members' && !viewer) fail('請先登入學序帳戶以查看此圖片', 401, 'UNAUTHENTICATED');
@@ -630,11 +649,11 @@ export class ForumService {
 
     const flair = String(input.flair ?? 'chat') as ForumFlair;
     if (!Object.hasOwn(FORUM_FLAIR_META, flair)) fail('帖子分類標籤無效');
-    if (flair === 'official' && user.role === 'student') fail('只有版務管理員可發布官方引導標籤', 403, 'FORBIDDEN');
+    if (flair === 'official' && !forumPermissions(user).canUseOfficialFlair) fail('只有版務管理員可發布官方引導標籤', 403, 'FORBIDDEN');
 
     const visibility: ForumVisibility = input.visibility === 'members' ? 'members' : 'public';
     const isAnonymous = input.isAnonymous === true ? 1 : 0;
-    const isOfficial = input.isOfficial === true && user.role !== 'student' && !isAnonymous ? 1 : 0;
+    const isOfficial = input.isOfficial === true && forumPermissions(user).canMarkOfficial && !isAnonymous ? 1 : 0;
 
     const title = String(input.title ?? '').replace(/[\r\n]+/g, ' ').trim();
     if (title.length < 2 || title.length > 120) fail('標題請填寫 2 至 120 個字');
@@ -652,12 +671,6 @@ export class ForumService {
     const now = new Date().toISOString();
 
     await this.store.transaction(async () => {
-      for (const imgId of uniqueImages) {
-        const img = await this.store.db.prepare('SELECT id,author_id,post_id FROM forum_images WHERE id=?').get(imgId);
-        if (!img || String(img.author_id) !== user.id || img.post_id !== null) {
-          fail('所附圖片無效或已使用，請重新選擇圖片');
-        }
-      }
       await this.store.db.prepare(
         `INSERT INTO forum_posts
           (id,board_id,author_id,is_official,is_anonymous,visibility,flair,title,body,question_ref,poll_body,image_ids,pinned,locked,status,upvote_count,comment_count,created_at,updated_at)
@@ -678,8 +691,11 @@ export class ForumService {
         now,
         now,
       );
-      for (const imgId of uniqueImages) {
-        await this.store.db.prepare('UPDATE forum_images SET post_id=? WHERE id=?').run(id, imgId);
+      for (const imgId of uniqueImages.sort()) {
+        const { changes } = await this.store.db.prepare(
+          'UPDATE forum_images SET post_id=? WHERE id=? AND author_id=? AND post_id IS NULL',
+        ).run(id, imgId, user.id);
+        if (changes !== 1) fail('所附圖片無效或已使用，請重新選擇圖片');
       }
       if (shouldBoost) {
         const boostedUntil = new Date(Date.now() + 48 * 3600000).toISOString();
@@ -708,7 +724,7 @@ export class ForumService {
     if (input.flair !== undefined) {
       const candidate = String(input.flair) as ForumFlair;
       if (!Object.hasOwn(FORUM_FLAIR_META, candidate)) fail('帖子分類標籤無效');
-      if (candidate === 'official' && user.role === 'student') fail('不可設為官方標籤', 403, 'FORBIDDEN');
+      if (candidate === 'official' && !forumPermissions(user).canUseOfficialFlair) fail('不可設為官方標籤', 403, 'FORBIDDEN');
       flair = candidate;
     }
     const visibility: ForumVisibility = input.visibility === 'members' ? 'members' : input.visibility === 'public' ? 'public' : (String(row.visibility) as ForumVisibility);
@@ -724,7 +740,7 @@ export class ForumService {
   async deletePost(user: Identity, postId: string): Promise<{ ok: true }> {
     const row = await this.store.db.prepare('SELECT * FROM forum_posts WHERE id=?').get(postId);
     if (!row || row.status === 'deleted') fail('找不到這則帖子', 404, 'NOT_FOUND');
-    const isMod = user.role === 'developer' || user.role === 'reviewer';
+    const isMod = forumPermissions(user).canModerate;
     if (!isMod && String(row.author_id ?? '') !== user.id) fail('無權刪除此帖子', 403, 'FORBIDDEN');
     const now = new Date().toISOString();
     await this.store.transaction(async () => {
@@ -745,14 +761,15 @@ export class ForumService {
     if (body.length < 1 || body.length > 3000) fail('回覆內容請填寫 1 至 3,000 個字');
     const parentId = input.parentId ? String(input.parentId) : null;
     const isAnonymous = input.isAnonymous === true ? 1 : 0;
-    const isOfficial = input.isOfficial === true && user.role !== 'student' && !isAnonymous ? 1 : 0;
+    const isOfficial = input.isOfficial === true && forumPermissions(user).canMarkOfficial && !isAnonymous ? 1 : 0;
     const commentId = crypto.randomUUID();
     const now = new Date().toISOString();
 
     await this.store.transaction(async () => {
+      await acquirePgKeyedLock(this.store.db, PG_LOCKS.FORUM_POST_NS, postId);
       const post = await this.store.db.prepare('SELECT * FROM forum_posts WHERE id=?').get(postId);
       if (!post || post.status !== 'active') fail('此帖子不存在或暫不開放回覆', 404, 'NOT_FOUND');
-      if (Number(post.locked) === 1 && user.role === 'student') fail('此帖子已鎖定回覆', 409, 'POST_LOCKED');
+      if (Number(post.locked) === 1 && !forumPermissions(user).canCommentLocked) fail('此帖子已鎖定回覆', 409, 'POST_LOCKED');
 
       let parentRow: Record<string, any> | undefined;
       if (parentId) {
@@ -828,7 +845,7 @@ export class ForumService {
   async deleteComment(user: Identity, commentId: string): Promise<{ ok: true }> {
     const row = await this.store.db.prepare('SELECT * FROM forum_comments WHERE id=?').get(commentId);
     if (!row || row.status === 'deleted') fail('找不到這則回覆', 404, 'NOT_FOUND');
-    const isMod = user.role === 'developer' || user.role === 'reviewer';
+    const isMod = forumPermissions(user).canModerate;
     if (!isMod && String(row.author_id ?? '') !== user.id) fail('無權刪除此回覆', 403, 'FORBIDDEN');
     const now = new Date().toISOString();
     await this.store.transaction(async () => {
@@ -857,6 +874,7 @@ export class ForumService {
     if (!['upvote', 'same', 'cheer', 'useful'].includes(kind)) fail('互動類型無效');
 
     return this.store.transaction(async () => {
+      await acquirePgKeyedLock(this.store.db, PG_LOCKS.FORUM_POST_NS, targetId);
       if (targetType === 'post') {
         const p = await this.store.db.prepare('SELECT id,status FROM forum_posts WHERE id=?').get(targetId);
         if (!p || p.status !== 'active') fail('找不到該帖子', 404, 'NOT_FOUND');
@@ -994,7 +1012,7 @@ export class ForumService {
   }
 
   async listModerationQueue(actor: Identity): Promise<ForumModerationItem[]> {
-    if (actor.role !== 'developer' && actor.role !== 'reviewer') fail('僅供版務復核者與開發者使用', 403, 'FORBIDDEN');
+    if (!forumPermissions(actor).canModerate) fail('僅供版務復核者與開發者使用', 403, 'FORBIDDEN');
     const reports = await this.store.db.prepare(
       "SELECT * FROM forum_reports WHERE status='open' ORDER BY created_at DESC LIMIT 100",
     ).all();
@@ -1047,7 +1065,7 @@ export class ForumService {
             createdAt: String(r.created_at),
           })),
           authorMutedUntil: muted,
-          canMuteAuthor: actor.role === 'developer' && Boolean(p.author_id),
+          canMuteAuthor: forumPermissions(actor).isDeveloper && Boolean(p.author_id),
           createdAt: String(p.created_at),
         });
       } else {
@@ -1075,7 +1093,7 @@ export class ForumService {
             createdAt: String(r.created_at),
           })),
           authorMutedUntil: muted,
-          canMuteAuthor: actor.role === 'developer' && Boolean(c.author_id),
+          canMuteAuthor: forumPermissions(actor).isDeveloper && Boolean(c.author_id),
           createdAt: String(c.created_at),
         });
       }
@@ -1084,7 +1102,7 @@ export class ForumService {
   }
 
   async moderate(actor: Identity, input: Record<string, unknown>): Promise<{ ok: true }> {
-    if (actor.role !== 'developer' && actor.role !== 'reviewer') fail('僅供版務復核者與開發者使用', 403, 'FORBIDDEN');
+    if (!forumPermissions(actor).canModerate) fail('僅供版務復核者與開發者使用', 403, 'FORBIDDEN');
     const action = String(input.action ?? '');
     const targetType = input.targetType === 'comment' ? 'comment' : 'post';
     const targetId = String(input.targetId ?? '');
@@ -1125,7 +1143,7 @@ export class ForumService {
       return this.deleteComment(actor, targetId);
     }
     if (action === 'mute') {
-      if (actor.role !== 'developer') fail('只有開發者管理員可執行帳號禁言處置', 403, 'FORBIDDEN');
+      if (!forumPermissions(actor).isDeveloper) fail('只有開發者管理員可執行帳號禁言處置', 403, 'FORBIDDEN');
       const hours = Number(input.muteHours ?? input.durationHours ?? 24);
       if (!Number.isFinite(hours) || hours < 0 || hours > 24 * 365) fail('禁言時長無效');
       const row = targetType === 'post'

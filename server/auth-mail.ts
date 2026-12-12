@@ -1,3 +1,4 @@
+import { PG_LOCKS, acquirePgKeyedLock } from './locks.ts';
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { passwordHash, passwordMatches } from './store.ts';
 import type { Store } from './store.ts';
@@ -522,36 +523,27 @@ export async function handlePublicAuthMailRoutes(
     const name = String(input.name ?? '').trim();
     const password = String(input.password ?? '');
     checkRateLimit(attempts, `${ip}:register:${username || 'anon'}`, 12);
-    const config = verifyRegistrationAccess(await getAuthMailConfig(store), input.passcode);
-    await checkRegistrationIpQuota(store, ip, config.mode);
     if (!/^[a-z0-9_.-]{2,40}$/.test(username) || !name || name.length > 30 || password.length < 10 || password.length > 200) {
       reject('帳戶需 2–40 個英數字元、顯示名字 1–30 字，且密碼至少 10 字元');
     }
-    if (await store.db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) {
-      reject('此帳戶名稱已被使用，請換一個', 409, 'USERNAME_TAKEN');
-    }
-    const { email, normalized } = normalizeEmail(input.email);
-    if (await findUserByEmail(store, normalized)) {
-      reject('此電郵已綁定現有帳戶，請直接登入', 409, 'EMAIL_TAKEN');
-    }
-    await consumeOtpCode(store, 'register', email, input.code);
-    const user = await store.transaction(async () => {
+    const { user, email } = await consumeOtpAndRun(store, 'register', input.email, input.code, async ({ email, normalized }) => {
+      const config = verifyRegistrationAccess(await getAuthMailConfig(store), input.passcode);
+      await checkRegistrationIpQuota(store, ip, config.mode);
       if (await store.db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) {
         reject('此帳戶名稱已被使用，請換一個', 409, 'USERNAME_TAKEN');
       }
-      const created = await store.createUser(username, password, name.slice(0, 30), 'student');
-      await bindUserEmail(store, created.id, email, normalized);
+      if (await findUserByEmail(store, normalized)) {
+        reject('此電郵已綁定現有帳戶，請直接登入', 409, 'EMAIL_TAKEN');
+      }
+      const user = await store.createUser(username, password, name.slice(0, 30), 'student');
+      await bindUserEmail(store, user.id, email, normalized);
       await recordRegistrationIp(store, ip);
-      return created;
+      if (input.acceptTermsVersion) {
+        await acceptUserTerms(store, user.id, String(input.acceptTermsVersion),
+          typeof input.sharePartnerChats === 'boolean' ? input.sharePartnerChats : undefined);
+      }
+      return { user, email };
     });
-    if (input.acceptTermsVersion) {
-      await acceptUserTerms(
-        store,
-        user.id,
-        String(input.acceptTermsVersion),
-        typeof input.sharePartnerChats === 'boolean' ? input.sharePartnerChats : true
-      );
-    }
     attempts.delete(`${ip}:register:${username}`);
     await issueSession(user, { email }, 201);
     return true;
@@ -582,21 +574,18 @@ export async function handlePublicAuthMailRoutes(
     if (password.length < 10 || password.length > 200) {
       reject('新密碼需為 10–200 字元');
     }
-    const { email, normalized } = normalizeEmail(input.email);
-    const targetUser = await findUserByEmail(store, normalized);
-    if (!targetUser) {
-      reject('找不到綁定此電郵的帳戶', 404, 'USER_NOT_FOUND');
-    }
-    if (targetUser.role === 'developer') {
-      reject('管理員帳戶不開放公開電郵重設密碼，請使用私有維護流程', 403, 'FORBIDDEN');
-    }
-    await consumeOtpCode(store, 'reset', email, input.code);
-    await store.transaction(async () => {
+    const username = await consumeOtpAndRun(store, 'reset', input.email, input.code, async ({ normalized }) => {
+      const targetUser = await findUserByEmail(store, normalized);
+      if (!targetUser) reject('找不到綁定此電郵的帳戶', 404, 'USER_NOT_FOUND');
+      if (targetUser.role === 'developer') {
+        reject('管理員帳戶不開放公開電郵重設密碼，請使用私有維護流程', 403, 'FORBIDDEN');
+      }
       await store.db.prepare('UPDATE users SET password=? WHERE id=?').run(passwordHash(password), targetUser.id);
       await store.db.prepare('DELETE FROM sessions WHERE user_id=?').run(targetUser.id);
+      return targetUser.username;
     });
     attempts.delete(`${ip}:reset`);
-    send({ ok: true, username: targetUser.username });
+    send({ ok: true, username });
     return true;
   }
 
@@ -641,13 +630,13 @@ export async function handleAuthedAuthMailRoutes(
   }
 
   if (path === '/auth/email/bind' && method === 'POST') {
-    const { email, normalized } = normalizeEmail(input.email);
-    const existingOwner = await findUserByEmail(store, normalized);
-    if (existingOwner && existingOwner.id !== identity.id) {
-      reject('此電郵已綁定其他帳戶', 409, 'EMAIL_TAKEN');
-    }
-    await consumeOtpCode(store, 'bind', email, input.code);
-    const verifiedAt = await store.transaction(() => bindUserEmail(store, identity.id, email, normalized));
+    const { email, verifiedAt } = await consumeOtpAndRun(store, 'bind', input.email, input.code, async ({ email, normalized }) => {
+      const existingOwner = await findUserByEmail(store, normalized);
+      if (existingOwner && existingOwner.id !== identity.id) {
+        reject('此電郵已綁定其他帳戶', 409, 'EMAIL_TAKEN');
+      }
+      return { email, verifiedAt: await bindUserEmail(store, identity.id, email, normalized) };
+    });
     send({ ok: true, email, verifiedAt });
     return true;
   }
@@ -835,6 +824,47 @@ export async function issueOtpCode(
   return { email, normalized, cooldownSeconds: 60 };
 }
 
+export async function consumeOtpAndRun<T>(
+  store: Store,
+  purpose: OtpPurpose,
+  rawEmail: unknown,
+  rawCode: unknown,
+  action: (ctx: { email: string; normalized: string }) => T | Promise<T>,
+  now = Date.now()
+): Promise<T> {
+  const { email, normalized } = normalizeEmail(rawEmail);
+  const code = String(rawCode ?? '').trim();
+  if (!/^\d{6}$/.test(code)) reject('請輸入 6 位數字驗證碼');
+  const key = `${OTP_PREFIX}${purpose}:${sha256(normalized)}`;
+  const failure = (message: string, status: number, code: string) => ({ ok: false as const, message, status, code });
+  const outcome = await store.transaction(async () => {
+    await acquirePgKeyedLock(store.db, PG_LOCKS.AUTH_OTP_NS, key);
+    const lock = store.db.kind === 'postgres' ? ' FOR UPDATE' : '';
+    const row = await store.db.prepare('SELECT body FROM settings WHERE id=?' + lock).get(key);
+    if (!row) return failure('驗證碼不存在或已過期，請重新獲取', 400, 'OTP_EXPIRED');
+    const challenge = JSON.parse(store.decrypt(row.body)) as OtpChallenge;
+    if (now > challenge.expiresAt) {
+      await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
+      return failure('驗證碼已過期，請重新獲取', 400, 'OTP_EXPIRED');
+    }
+    // Return failures so the attempt count or lockout commits before rejection.
+    if (challenge.attempts >= OTP_MAX_ATTEMPTS || !passwordMatches(code, challenge.codeHash)) {
+      challenge.attempts += 1;
+      if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+        await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
+        return failure('驗證碼錯誤次數過多已失效，請重新獲取', 429, 'OTP_MAX_ATTEMPTS');
+      }
+      await store.db.prepare('UPDATE settings SET body=? WHERE id=?').run(store.encrypt(JSON.stringify(challenge)), key);
+      return failure('驗證碼不正確', 400, 'OTP_INVALID');
+    }
+    await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
+    const value = await action({ email, normalized });
+    return { ok: true as const, value };
+  });
+  if (!outcome.ok) reject(outcome.message, outcome.status, outcome.code);
+  return outcome.value;
+}
+
 export async function consumeOtpCode(
   store: Store,
   purpose: OtpPurpose,
@@ -842,36 +872,5 @@ export async function consumeOtpCode(
   rawCode: unknown,
   now = Date.now()
 ): Promise<{ email: string; normalized: string }> {
-  const { email, normalized } = normalizeEmail(rawEmail);
-  const code = String(rawCode ?? '').trim();
-  if (!/^\d{6}$/.test(code)) {
-    reject('請輸入 6 位數字驗證碼');
-  }
-  const key = `${OTP_PREFIX}${purpose}:${sha256(normalized)}`;
-  const row = await store.db.prepare('SELECT body FROM settings WHERE id=?').get(key);
-  if (!row) {
-    reject('驗證碼不存在或已過期，請重新獲取', 400, 'OTP_EXPIRED');
-  }
-  const challenge = JSON.parse(store.decrypt(row.body)) as OtpChallenge;
-  if (now > challenge.expiresAt) {
-    await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
-    reject('驗證碼已過期，請重新獲取', 400, 'OTP_EXPIRED');
-  }
-  if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-    await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
-    reject('驗證碼錯誤次數過多已失效，請重新獲取', 429, 'OTP_MAX_ATTEMPTS');
-  }
-  if (!passwordMatches(code, challenge.codeHash)) {
-    challenge.attempts += 1;
-    if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-      await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
-      reject('驗證碼錯誤次數過多已失效，請重新獲取', 429, 'OTP_MAX_ATTEMPTS');
-    }
-    await store.db
-      .prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body')
-      .run(key, store.encrypt(JSON.stringify(challenge)));
-    reject('驗證碼不正確', 400, 'OTP_INVALID');
-  }
-  await store.db.prepare('DELETE FROM settings WHERE id=?').run(key);
-  return { email, normalized };
+  return consumeOtpAndRun(store, purpose, rawEmail, rawCode, ctx => ctx, now);
 }

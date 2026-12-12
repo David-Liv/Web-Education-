@@ -15,6 +15,8 @@ import {
   listSandboxRuns,
   scanPlaybookCompliance,
   updatePlaybookDraft,
+  hasVerifiedSandbox,
+  withPlaybookVersionLock,
   withdrawTutorConfirmation,
 } from './playbooks.ts';
 import type { PartnerTutorRecord, TeachingPlaybookVersion } from './playbooks.ts';
@@ -175,6 +177,26 @@ export async function handlePartnerRoutes(
     const id = decodeURIComponent(versionMatch[1]);
     const version = Number(versionMatch[2]);
     const action = versionMatch[3];
+    if ((action === 'submit' || action === 'withdraw') && method === 'POST') {
+      const next = await withPlaybookVersionLock(store, id, version, async () => {
+        const pb = await ownVersion(id, version);
+        const currentPartner = await getPartnerTutorForUser(store, identity.id);
+        if (currentPartner?.id !== pb.partnerTutorId || currentPartner.status !== 'active') {
+          reject('你的合作導師資料已下架，目前只可查看紀錄', 409, 'PARTNER_TUTOR_ARCHIVED');
+        }
+        if (action === 'withdraw') {
+          return pb.status === 'published' ? archivePlaybookVersion(store, id, version) : withdrawTutorConfirmation(store, id, version);
+        }
+        if (pb.status !== 'draft') reject('只有草稿可以提交審核', 409);
+        const blockers = scanPlaybookCompliance(pb.slots).filter(f => f.severity === 'blocker');
+        if (blockers.length) reject(`方法包仍有 ${blockers.length} 項紅線問題，請先修改再提交`, 422, 'COMPLIANCE_BLOCKER');
+        if (!hasVerifiedSandbox(pb)) reject('提交前請先通過沙盒試聊', 409, 'SANDBOX_VERIFICATION_REQUIRED');
+        if (input?.agree !== true) reject('請先勾選確認聲明', 422, 'AGREEMENT_REQUIRED');
+        return confirmPlaybookByTutor(store, id, version, { confirmedBy: currentPartner.name, note: input?.note });
+      });
+      send({ playbook: ownView(next) });
+      return true;
+    }
     const pb = await ownVersion(id, version);
     if (!action && method === 'GET') {
       send({ playbook: ownView(pb), sandboxRuns: await listSandboxRuns(store, id, version) });
@@ -202,22 +224,6 @@ export async function handlePartnerRoutes(
       spendModelCall(identity.id);
       const result = await runPlaybookSandbox(store, config, identity, id, version, probes, signal);
       send({ playbook: ownView(result.playbook), run: result.run });
-      return true;
-    }
-    if (action === 'submit' && method === 'POST') {
-      writable();
-      if (pb.status !== 'draft') reject('只有草稿可以提交審核', 409);
-      const blockers = scanPlaybookCompliance(pb.slots).filter(f => f.severity === 'blocker');
-      if (blockers.length) reject(`方法包仍有 ${blockers.length} 項紅線問題，請先修改再提交`, 422, 'COMPLIANCE_BLOCKER');
-      if (!pb.sandboxPassedAt) reject('提交前請先通過沙盒試聊', 409, 'SANDBOX_VERIFICATION_REQUIRED');
-      if (input?.agree !== true) reject('請先勾選確認聲明', 422, 'AGREEMENT_REQUIRED');
-      send({ playbook: ownView(await confirmPlaybookByTutor(store, id, version, { confirmedBy: partner.name, note: input?.note })) });
-      return true;
-    }
-    if (action === 'withdraw' && method === 'POST') {
-      writable();
-      const next = pb.status === 'published' ? await archivePlaybookVersion(store, id, version) : await withdrawTutorConfirmation(store, id, version);
-      send({ playbook: ownView(next) });
       return true;
     }
     if (action === 'fork' && method === 'POST') {

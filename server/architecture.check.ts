@@ -1,3 +1,4 @@
+import { PG_LOCKS } from './locks.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -315,4 +316,17 @@ test('Harness 护栏 9（跨端文件下载与路由适配护栏）', () => {
     remediation:
       '原生壳中的 <a href={apiUrl(...)}> 无法携带 Authorization: Bearer 请求头。请使用 src/platform/files.ts 的 downloadApiFile()。',
   });
+});
+
+test('Harness 护栏 10（后端锁号唯一性与论坛正白名单权限护栏）', () => {
+  const ids = Object.values(PG_LOCKS);
+  assert.ok(ids.every(id => Number.isSafeInteger(id) && id > 0));
+  assert.equal(new Set(ids).size, ids.length);
+  for (const file of serverImplFiles()) {
+    if (file === 'locks.ts') continue;
+    assert.doesNotMatch(fs.readFileSync(path.join(serverDir, file), 'utf8'), /\bpg_advisory_xact_lock\b/i, file);
+  }
+  const forum = fs.readFileSync(path.join(serverDir, 'forum.ts'), 'utf8');
+  assert.match(forum, /\bforumPermissions\s*\(user\)/);
+  assert.doesNotMatch(forum, /\buser\s*\.\s*role\s*[!=]==?\s*['"]student['"]/);
 });

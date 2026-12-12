@@ -1,3 +1,4 @@
+import { forumPermissions } from './forum.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
@@ -16,17 +17,19 @@ async function createForumFixture() {
   const staticDir = mkdtempSync(join(tmpdir(), 'hokse-forum-'));
   writeFileSync(join(staticDir, 'index.html'), '<!doctype html><html><head><title>HOKSE</title></head><body><div id="root"></div></body></html>');
 
-  const app = createPilot({ database: ':memory:', staticDir, allowSetup: false });
+  const suffix = '-' + crypto.randomUUID().slice(0, 10);
+  const app = createPilot({ database: ':memory:', databaseUrl: process.env.HOKSE_CHECK_DATABASE_URL, encryptionKey: process.env.HOKSE_CHECK_ENCRYPTION_KEY, staticDir, allowSetup: false });
   const port = await app.listen(0);
   const base = `http://127.0.0.1:${port}`;
 
-  const dev = await app.store.createUser('dev_admin', 'fixture-password-123', '開發者真名', 'developer');
-  const reviewer = await app.store.createUser('rev_mod', 'fixture-password-123', '復核員真名', 'reviewer');
-  const alice = await app.store.createUser('alice_secret_login', 'fixture-password-123', '陳小美真名', 'student');
-  const bob = await app.store.createUser('bob_secret_login', 'fixture-password-123', '李大文真名', 'student');
-  const carol = await app.store.createUser('carol_secret_login', 'fixture-password-123', '張三真名', 'student');
+  const dev = await app.store.createUser('dev_admin' + suffix, 'fixture-password-123', '開發者真名', 'developer');
+  const reviewer = await app.store.createUser('rev_mod' + suffix, 'fixture-password-123', '復核員真名', 'reviewer');
+  const alice = await app.store.createUser('alice_secret_login' + suffix, 'fixture-password-123', '陳小美真名', 'student');
+  const bob = await app.store.createUser('bob_secret_login' + suffix, 'fixture-password-123', '李大文真名', 'student');
+  const carol = await app.store.createUser('carol_secret_login' + suffix, 'fixture-password-123', '張三真名', 'student');
 
-  const users = { dev, reviewer, alice, bob, carol };
+  const partner = await app.store.createUser('partner' + suffix, 'fixture-password-123', '合作導師', 'partner');
+  const users = { dev, reviewer, alice, bob, carol, partner };
   const cookies = {} as Record<keyof typeof users, string>;
   for (const [k, u] of Object.entries(users)) {
     cookies[k as keyof typeof users] = `hokse_session=${await app.store.session(u)}`;
@@ -312,6 +315,85 @@ test('auto-hides content after 3 distinct community reports and enforces develop
       isAnonymous: false,
     }, 'bob');
     assert.equal(afterUnmute.status, 201);
+  } finally {
+    await f.close();
+  }
+});
+
+test('forum permissions for all four roles and guests enforce official and moderation privileges', async () => {
+  const f = await createForumFixture();
+  try {
+    const post = { title: '討論測試', body: '一起討論', isOfficial: true };
+    for (const who of ['guest', 'alice', 'partner', 'reviewer', 'dev'] as const) {
+      const mod = who === 'reviewer' || who === 'dev';
+      assert.deepEqual(forumPermissions(who === 'guest' ? null : f.users[who]), {
+        canModerate: mod, isDeveloper: who === 'dev', canUseReservedNickname: mod,
+        canUseOfficialFlair: mod, canMarkOfficial: mod, canCommentLocked: mod,
+      }, who);
+      const target = await f.call('/forum/posts', 'POST', post, 'bob');
+      assert.equal(target.status, 201);
+      const path = '/forum/posts/' + target.data.id;
+      const lock = { targetType: 'post', targetId: target.data.id, action: 'lock' };
+      const forbidden = who === 'guest' ? 401 : 403;
+      const nickname = '官方' + crypto.randomUUID().slice(0, 8);
+      assert.equal((await f.call('/forum/profile', 'PUT', { nickname }, who)).status, mod ? 200 : who === 'guest' ? 401 : 400);
+      assert.equal((await f.call('/forum/posts', 'POST', { ...post, flair: 'official' }, who)).status, mod ? 201 : forbidden);
+      if (who !== 'guest') {
+        const own = await f.call('/forum/posts', 'POST', post, who);
+        assert.equal(own.status, 201);
+        assert.equal(own.data.isOfficial, mod);
+        assert.equal((await f.call('/forum/posts/' + own.data.id, 'PATCH', { flair: 'official' }, who)).status, mod ? 200 : 403);
+        const reply = await f.call(path + '/comments', 'POST', { body: '回覆', isOfficial: true }, who);
+        assert.equal(reply.status, 201);
+        assert.equal(reply.data.comments[0].isOfficial, mod);
+      }
+      assert.equal((await f.call('/forum/moderation', 'GET', undefined, who)).status, mod ? 200 : forbidden);
+      assert.equal((await f.call('/forum/moderation', 'POST', lock, who)).status, mod ? 200 : forbidden);
+      if (!mod) assert.equal((await f.call('/forum/moderation', 'POST', lock, 'dev')).status, 200);
+      const locked = await f.call(path + '/comments', 'POST', { body: '鎖定後回覆' }, who);
+      assert.equal(locked.status, mod ? 201 : who === 'guest' ? 401 : 409);
+      assert.equal((await f.call(path, 'DELETE', undefined, who)).status, mod ? 200 : forbidden);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('only one concurrent post can claim a draft image and the losing post rolls back', async () => {
+  const f = await createForumFixture();
+  try {
+    const upload = await f.uploadImage(TINY_PNG, 'image/png');
+    assert.equal(upload.status, 201);
+    const input = { title: '重複配圖', body: '同一張圖', imageIds: [upload.data.id] };
+    const results = await Promise.all([1, 2].map(() => f.call('/forum/posts', 'POST', input)));
+    assert.deepEqual(results.map(r => r.status).sort(), [201, 400]);
+    assert.equal(results.find(r => r.status === 400)?.data.error.message, '所附圖片無效或已使用，請重新選擇圖片');
+    const rows = await f.app.store.db.prepare('SELECT id FROM forum_posts WHERE author_id=?').all(f.users.alice.id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, results.find(r => r.status === 201)?.data.id);
+  } finally {
+    await f.close();
+  }
+});
+
+test('concurrent anonymous replies and toggles keep numbering and totals consistent', async () => {
+  const f = await createForumFixture();
+  try {
+    const post = await f.call('/forum/posts', 'POST', { title: '討論題目', body: '請分享想法' });
+    assert.equal(post.status, 201);
+    const path = '/forum/posts/' + post.data.id;
+    const replies = await Promise.all((['bob', 'carol'] as const).map(who =>
+      f.call(path + '/comments', 'POST', { body: '匿名回覆', isAnonymous: true }, who)));
+    assert.deepEqual(replies.map(r => r.status), [201, 201]);
+    const toggles = await Promise.all([1, 2].map(() =>
+      f.call('/forum/reactions', 'POST', { targetType: 'post', targetId: post.data.id, kind: 'upvote' }, 'bob')));
+    assert.deepEqual(toggles.map(r => r.data.active).sort(), [false, true]);
+    const view = (await f.call(path)).data;
+    assert.equal(view.commentCount, 2);
+    assert.deepEqual(view.comments.map((c: { authorLabel: string }) => c.authorLabel).sort(), ['匿名同學 #1', '匿名同學 #2']);
+    assert.equal(view.reactions.upvote, 0);
+    const row = await f.app.store.db.prepare('SELECT upvote_count FROM forum_posts WHERE id=?').get(post.data.id);
+    assert.equal(Number(row?.upvote_count), 0);
   } finally {
     await f.close();
   }

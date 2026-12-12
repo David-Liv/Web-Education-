@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createPilot } from './app.ts';
-import { Billing, defaults, hkPeriod, periodEnd, initialPolicy, migrateModelPolicy, normalizeTokens, requestModelPurpose } from './billing.ts';
-import { generate } from './models.ts';
+import { Billing, beginProvider, defaults, hkPeriod, periodEnd, initialPolicy, migrateModelPolicy, normalizeTokens, requestModelPurpose } from './billing.ts';
+import { chatExecutionTimeoutMs, generate } from './models.ts';
 import { buildAdaptiveQuizProfile, detectWeakSpotAlert, units } from './studio-state.ts';
 import { generateAssessment } from './quiz-contract.ts';
 import { checkRegistrationIpQuota, normalizeEmail, recordRegistrationIp } from './auth-mail.ts';
@@ -501,5 +501,120 @@ test('silent performance-adaptive AI quiz targeting runs invisibly for Plus, whi
       corrections: [],
     });
     assert.equal(detectWeakSpotAlert(passState, Date.now() + 3000), null);
+  } finally { await f.close(); }
+});
+
+async function leaseFixture() {
+  const f = await fixture();
+  const start = Date.now();
+  const { student } = f.identities;
+  const billing = f.billing;
+  const signal = new AbortController().signal;
+  const leaseMs = chatExecutionTimeoutMs() + 60000;
+  assert.equal(leaseMs, 12 * 60000);
+  const time = (seconds: number) => { billing.now = () => new Date(start + seconds * 1000); };
+  time(0);
+  const run = (work: () => Promise<void>) => billing.run(student, '/chats/lease/messages', {}, 'lease', signal, async send => {
+    await beginProvider(f.config);
+    await work();
+    send({ ok: true });
+  }, () => {}, leaseMs);
+  const retry = (id: string, work: () => Promise<unknown>) => billing.retryChat(student, id, signal, work, leaseMs);
+  const operation = async () => (await billing.view(student.id)).usage[0];
+  const reply = () => generate(f.config, [{ role: 'user', content: 'lease' }]);
+  return { ...f, time, run, retry, operation, reply };
+}
+
+test('12-minute chat reservation survives recovery at 10m30 and charges at 11m', async () => {
+  const f = await leaseFixture();
+  try {
+    await f.run(async () => {
+      f.time(630);
+      assert.equal((await f.operation()).status, 'held');
+      await assert.rejects(f.run(async () => {}), { code: 'AI_IN_PROGRESS' });
+      f.time(660);
+      await f.reply();
+    });
+    assert.equal((await f.operation()).status, 'charged');
+  } finally { await f.close(); }
+});
+
+test('retry starts a new lease at 15m while retaining the original creation time', async () => {
+  const f = await leaseFixture();
+  try {
+    await assert.rejects(f.run(async () => { throw new Error('failed'); }), /failed/);
+    const original = await f.operation();
+    assert.equal(original.status, 'released');
+    f.time(900);
+    await f.retry(original.id, async () => {
+      f.time(1200);
+      const retry = await f.operation();
+      assert.equal(retry.createdAt, original.createdAt);
+      assert.equal(retry.status, 'held');
+      return f.reply();
+    });
+    assert.equal((await f.operation()).status, 'charged');
+  } finally { await f.close(); }
+});
+
+test('abandoned reservation is released at 12m01 and late delivery cannot charge it', async () => {
+  const f = await leaseFixture();
+  try {
+    await f.run(async () => {
+      f.time(721);
+      assert.equal((await f.operation()).status, 'released');
+      await f.reply();
+    });
+    assert.equal((await f.operation()).status, 'released');
+  } finally { await f.close(); }
+});
+
+test('expired chat can retry directly and late checkpoints and settlement leave the newer hold intact', async () => {
+  const f = await leaseFixture();
+  let finishOld!: () => void;
+  const waitForRetry = new Promise<void>(resolve => { finishOld = resolve; });
+  let reserved!: () => void;
+  const ready = new Promise<void>(resolve => { reserved = resolve; });
+  try {
+    const old = f.run(async () => {
+      await f.reply();
+      reserved();
+      await waitForRetry;
+      const id = f.identities.student.id;
+      await f.app.store.save(id, await f.app.store.state(id));
+    });
+    await Promise.race([ready, old]);
+    const original = await f.operation();
+    f.time(721);
+    await f.retry(original.id, async () => {
+      finishOld();
+      await old;
+      assert.equal((await f.operation()).status, 'held');
+      return f.reply();
+    });
+    assert.equal((await f.operation()).status, 'charged');
+  } finally {
+    finishOld();
+    await f.close();
+  }
+});
+
+test('legacy holds expire ten minutes after their last update when no lease was stored', async () => {
+  const f = await leaseFixture();
+  try {
+    await f.run(async () => {
+      const db = f.app.store.db;
+      const op = await f.operation();
+      const row = await db.prepare('SELECT body FROM credit_operations WHERE id=?').get(op.id);
+      const legacy = JSON.parse(row!.body);
+      delete legacy.expiresAt;
+      delete legacy.runId;
+      legacy.updatedAt = new Date(Date.parse(op.createdAt) + 60000).toISOString();
+      await db.prepare('UPDATE credit_operations SET body=? WHERE id=?').run(JSON.stringify(legacy), op.id);
+      f.time(630);
+      assert.equal((await f.operation()).status, 'held');
+      f.time(660);
+      assert.equal((await f.operation()).status, 'released');
+    });
   } finally { await f.close(); }
 });

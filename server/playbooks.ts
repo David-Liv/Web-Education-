@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { PG_LOCKS, acquirePgKeyedLock } from './locks.ts';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Store, StudentState } from './store.ts';
 import type { Identity } from '../src/pilot-types.ts';
 import type { Chat } from '../src/types.ts';
@@ -32,6 +33,9 @@ export interface PartnerTutorRecord extends PublicPartnerTutor {
 }
 
 export interface TeachingPlaybookVersion {
+  draftRevision?: number;
+  contentHash?: string;
+  sandboxContentHash?: string;
   id: string;
   version: number;
   partnerTutorId: string;
@@ -79,6 +83,8 @@ export interface SandboxProbeResult {
 }
 
 export interface PlaybookSandboxRun {
+  contentHash?: string;
+  stale?: boolean;
   id: string;
   playbookId: string;
   version: number;
@@ -307,11 +313,13 @@ export async function getUserConsent(store: Store, userId: string): Promise<User
       updatedAt: null,
     };
   }
+  const acceptedVersion = row.terms_version || null;
+  const acceptedAt = row.accepted_at || null;
   return {
     currentVersion: CURRENT_TERMS_VERSION,
-    acceptedVersion: row.terms_version,
-    acceptedAt: row.accepted_at,
-    needsAcceptance: row.terms_version !== CURRENT_TERMS_VERSION,
+    acceptedVersion,
+    acceptedAt,
+    needsAcceptance: !acceptedVersion || acceptedVersion !== CURRENT_TERMS_VERSION,
     sharePartnerChats: Boolean(Number(row.share_partner_chats)),
     updatedAt: row.updated_at,
   };
@@ -327,28 +335,19 @@ export async function acceptUserTerms(
     reject(`請確認最新版本的使用者協議（${CURRENT_TERMS_VERSION}）`, 400, 'TERMS_VERSION_MISMATCH');
   }
   const now = new Date().toISOString();
-  const existing = (await store.db.prepare('SELECT share_partner_chats FROM user_consents WHERE user_id=?').get(userId)) as Pick<ConsentRow, 'share_partner_chats'> | undefined;
-  const share = sharePartnerChats !== undefined ? (sharePartnerChats ? 1 : 0) : existing ? Number(existing.share_partner_chats) : 1;
-  await store.db
-    .prepare(
-      'INSERT INTO user_consents(user_id, terms_version, accepted_at, share_partner_chats, updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET terms_version=excluded.terms_version, accepted_at=excluded.accepted_at, share_partner_chats=excluded.share_partner_chats, updated_at=excluded.updated_at'
-    )
-    .run(userId, version, now, share, now);
+  await store.db.prepare(
+    'INSERT INTO user_consents(user_id, terms_version, accepted_at, share_partner_chats, updated_at) VALUES(?,?,?,?,?) ' +
+    'ON CONFLICT(user_id) DO UPDATE SET terms_version=excluded.terms_version, accepted_at=excluded.accepted_at, ' +
+    'share_partner_chats=CASE WHEN ?=1 THEN excluded.share_partner_chats ELSE user_consents.share_partner_chats END, updated_at=excluded.updated_at'
+  ).run(userId, version, now, sharePartnerChats === false ? 0 : 1, now, sharePartnerChats === undefined ? 0 : 1);
   return getUserConsent(store, userId);
 }
 
 export async function updateSharePartnerChats(store: Store, userId: string, sharePartnerChats: boolean): Promise<UserConsentView> {
-  const existing = (await store.db.prepare('SELECT terms_version, accepted_at FROM user_consents WHERE user_id=?').get(userId)) as Pick<ConsentRow, 'terms_version' | 'accepted_at'> | undefined;
-  const now = new Date().toISOString();
-  if (!existing) {
-    await store.db
-      .prepare('INSERT INTO user_consents(user_id, terms_version, accepted_at, share_partner_chats, updated_at) VALUES(?,?,?,?,?)')
-      .run(userId, CURRENT_TERMS_VERSION, now, sharePartnerChats ? 1 : 0, now);
-  } else {
-    await store.db
-      .prepare('UPDATE user_consents SET share_partner_chats=?, updated_at=? WHERE user_id=?')
-      .run(sharePartnerChats ? 1 : 0, now, userId);
-  }
+  await store.db.prepare(
+    "INSERT INTO user_consents(user_id, terms_version, accepted_at, share_partner_chats, updated_at) VALUES(?,'','',?,?) " +
+    "ON CONFLICT(user_id) DO UPDATE SET share_partner_chats=excluded.share_partner_chats, updated_at=excluded.updated_at"
+  ).run(userId, sharePartnerChats ? 1 : 0, new Date().toISOString());
   return getUserConsent(store, userId);
 }
 
@@ -444,6 +443,30 @@ export async function archivePartnerTutor(store: Store, id: string): Promise<{ p
 
 // --- Teaching Playbook Versioning & Dual-Gate Lifecycle ---
 
+export function computePlaybookContentHash(
+  pb: Pick<TeachingPlaybookVersion, 'topicId' | 'subjectId' | 'titleZh' | 'titleEn' | 'summaryZh' | 'summaryEn' | 'slots'>
+): string {
+  const { topicId, subjectId, titleZh, titleEn, summaryZh, summaryEn, slots } = pb;
+  const stable = JSON.stringify({ topicId, subjectId, titleZh, titleEn, summaryZh, summaryEn, slots }, (_, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const obj = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(obj).sort().map(key => [key, obj[key]]));
+  });
+  return createHash('sha256').update(stable).digest('hex');
+}
+
+export function withPlaybookVersionLock<T>(store: Store, id: string, version: number, action: () => Promise<T>): Promise<T> {
+  return store.transaction(async () => {
+    await acquirePgKeyedLock(store.db, PG_LOCKS.PLAYBOOK_NS, `${id}:${version}`);
+    return action();
+  });
+}
+
+export function hasVerifiedSandbox(current: TeachingPlaybookVersion): boolean {
+  return Boolean(current.sandboxPassedAt) &&
+    (current.sandboxContentHash === undefined || current.sandboxContentHash === computePlaybookContentHash(current));
+}
+
 export async function getPlaybookVersion(store: Store, id: string, version: number): Promise<TeachingPlaybookVersion | null> {
   const row = (await store.db.prepare('SELECT body FROM teaching_playbooks WHERE id=? AND version=?').get(id, version)) as BodyRow | undefined;
   return row ? (JSON.parse(row.body) as TeachingPlaybookVersion) : null;
@@ -505,6 +528,8 @@ export async function createPlaybookDraft(store: Store, input: PlaybookDraftInpu
       createdAt: now,
       updatedAt: now,
     };
+    record.draftRevision = 0;
+    record.contentHash = computePlaybookContentHash(record);
     await store.db
       .prepare('INSERT INTO teaching_playbooks(id,version,partner_tutor_id,topic_id,subject_id,status,created_at,updated_at,body) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(id, version, partnerTutorId, topicId, subjectId, 'draft', now, now, JSON.stringify(record));
@@ -513,38 +538,43 @@ export async function createPlaybookDraft(store: Store, input: PlaybookDraftInpu
 }
 
 export async function updatePlaybookDraft(store: Store, id: string, version: number, input: PlaybookDraftInput | null | undefined): Promise<TeachingPlaybookVersion> {
-  const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
-  if (current.status !== 'draft') reject('已發布或已下架的方法包版本不可直接改寫，請建立新版本草稿', 409, 'IMMUTABLE_PLAYBOOK_VERSION');
+  return withPlaybookVersionLock(store, id, version, async () => {
+    const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
+    if (current.status !== 'draft') reject('已發布或已下架的方法包版本不可直接改寫，請建立新版本草稿', 409, 'IMMUTABLE_PLAYBOOK_VERSION');
 
-  const candidateSlots = input?.slots ?? current.slots;
-  const slotsErr = validatePlaybookSlots(candidateSlots);
-  if (slotsErr) reject(slotsErr, 422, 'INVALID_PLAYBOOK_SLOTS');
-  const slots = candidateSlots as PlaybookSlots;
+    const candidateSlots = input?.slots ?? current.slots;
+    const slotsErr = validatePlaybookSlots(candidateSlots);
+    if (slotsErr) reject(slotsErr, 422, 'INVALID_PLAYBOOK_SLOTS');
+    const slots = candidateSlots as PlaybookSlots;
 
-  const now = new Date().toISOString();
-  const next: TeachingPlaybookVersion = {
-    ...current,
-    titleZh: input?.titleZh !== undefined ? String(input.titleZh).trim().slice(0, 100) : current.titleZh,
-    titleEn: input?.titleEn !== undefined ? String(input.titleEn).trim().slice(0, 100) : current.titleEn,
-    summaryZh: input?.summaryZh !== undefined ? String(input.summaryZh).trim().slice(0, 300) : current.summaryZh,
-    summaryEn: input?.summaryEn !== undefined ? String(input.summaryEn).trim().slice(0, 300) : current.summaryEn,
-    highlightsZh: input?.highlightsZh !== undefined ? cleanStringList(input.highlightsZh, 4, 120) : current.highlightsZh,
-    highlightsEn: input?.highlightsEn !== undefined ? cleanStringList(input.highlightsEn, 4, 120) : current.highlightsEn,
-    manuscript: input?.manuscript !== undefined ? String(input.manuscript).slice(0, 60000) : current.manuscript,
-    slots,
-    complianceFindings: scanPlaybookCompliance(slots),
-    // Editing a draft invalidates previous confirmations & sandbox sign-off to prevent bait-and-switch.
-    tutorConfirmedAt: undefined,
-    tutorConfirmedBy: undefined,
-    tutorConfirmNote: undefined,
-    sandboxPassedAt: undefined,
-    sandboxRunId: undefined,
-    reviewerApprovedAt: undefined,
-    reviewerApprovedBy: undefined,
-    updatedAt: now,
-  };
-  await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
-  return next;
+    const now = new Date().toISOString();
+    const next: TeachingPlaybookVersion = {
+      ...current,
+      titleZh: input?.titleZh !== undefined ? String(input.titleZh).trim().slice(0, 100) : current.titleZh,
+      titleEn: input?.titleEn !== undefined ? String(input.titleEn).trim().slice(0, 100) : current.titleEn,
+      summaryZh: input?.summaryZh !== undefined ? String(input.summaryZh).trim().slice(0, 300) : current.summaryZh,
+      summaryEn: input?.summaryEn !== undefined ? String(input.summaryEn).trim().slice(0, 300) : current.summaryEn,
+      highlightsZh: input?.highlightsZh !== undefined ? cleanStringList(input.highlightsZh, 4, 120) : current.highlightsZh,
+      highlightsEn: input?.highlightsEn !== undefined ? cleanStringList(input.highlightsEn, 4, 120) : current.highlightsEn,
+      manuscript: input?.manuscript !== undefined ? String(input.manuscript).slice(0, 60000) : current.manuscript,
+      slots,
+      complianceFindings: scanPlaybookCompliance(slots),
+      draftRevision: (current.draftRevision ?? 0) + 1,
+      sandboxContentHash: undefined,
+      // Editing a draft invalidates previous confirmations & sandbox sign-off to prevent bait-and-switch.
+      tutorConfirmedAt: undefined,
+      tutorConfirmedBy: undefined,
+      tutorConfirmNote: undefined,
+      sandboxPassedAt: undefined,
+      sandboxRunId: undefined,
+      reviewerApprovedAt: undefined,
+      reviewerApprovedBy: undefined,
+      updatedAt: now,
+    };
+    next.contentHash = computePlaybookContentHash(next);
+    await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
+    return next;
+  });
 }
 
 export async function confirmPlaybookByTutor(
@@ -553,35 +583,41 @@ export async function confirmPlaybookByTutor(
   version: number,
   input: { confirmedBy?: string; note?: string }
 ): Promise<TeachingPlaybookVersion> {
-  const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
-  if (current.status !== 'draft') reject('只有草稿狀態的方法包可以記錄導師確認', 409);
-  const partner = (await getPartnerTutor(store, current.partnerTutorId)) ?? reject('找不到對應的合作導師', 404);
-  const now = new Date().toISOString();
-  const next: TeachingPlaybookVersion = {
-    ...current,
-    tutorConfirmedAt: now,
-    tutorConfirmedBy: String(input.confirmedBy ?? partner.name).trim().slice(0, 80) || partner.name,
-    tutorConfirmNote: input.note ? String(input.note).trim().slice(0, 500) : undefined,
-    reviewerReturnNote: undefined,
-    reviewerReturnedAt: undefined,
-    reviewerReturnedBy: undefined,
-    updatedAt: now,
-  };
-  await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
-  return next;
+  return withPlaybookVersionLock(store, id, version, async () => {
+    const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
+    if (current.status !== 'draft') reject('只有草稿狀態的方法包可以記錄導師確認', 409);
+    const partner = (await getPartnerTutor(store, current.partnerTutorId)) ?? reject('找不到對應的合作導師', 404);
+    const now = new Date().toISOString();
+    const next: TeachingPlaybookVersion = {
+      ...current,
+      tutorConfirmedAt: now,
+      tutorConfirmedBy: String(input.confirmedBy ?? partner.name).trim().slice(0, 80) || partner.name,
+      tutorConfirmNote: input.note ? String(input.note).trim().slice(0, 500) : undefined,
+      reviewerReturnNote: undefined,
+      reviewerReturnedAt: undefined,
+      reviewerReturnedBy: undefined,
+      updatedAt: now,
+    };
+    await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
+    return next;
+  });
 }
 
 export async function recordSandboxRun(store: Store, run: PlaybookSandboxRun): Promise<TeachingPlaybookVersion> {
-  return store.transaction(async () => {
+  return withPlaybookVersionLock(store, run.playbookId, run.version, async () => {
     const current = (await getPlaybookVersion(store, run.playbookId, run.version)) ?? reject('找不到該教學方法包版本', 404);
+    const currentHash = computePlaybookContentHash(current);
+    const isStale = current.status !== 'draft' || (Boolean(run.contentHash) && run.contentHash !== currentHash);
     await store.db
       .prepare('INSERT INTO playbook_sandbox_runs(id,playbook_id,version,actor_id,passed,created_at,body) VALUES(?,?,?,?,?,?,?)')
-      .run(run.id, run.playbookId, run.version, run.actorId, run.passed ? 1 : 0, run.createdAt, JSON.stringify(run));
+      .run(run.id, run.playbookId, run.version, run.actorId, run.passed ? 1 : 0, run.createdAt, JSON.stringify({ ...run, stale: isStale }));
+    if (isStale) return current;
     const now = new Date().toISOString();
     const next: TeachingPlaybookVersion = {
       ...current,
       sandboxPassedAt: run.passed ? run.createdAt : undefined,
       sandboxRunId: run.id,
+      sandboxContentHash: run.passed ? currentHash : undefined,
       updatedAt: now,
     };
     await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), current.id, current.version);
@@ -595,7 +631,7 @@ export async function listSandboxRuns(store: Store, playbookId: string, version:
 }
 
 export async function publishPlaybookVersion(store: Store, id: string, version: number, reviewer: Identity): Promise<TeachingPlaybookVersion> {
-  return store.transaction(async () => {
+  return withPlaybookVersionLock(store, id, version, async () => {
     const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
     if (current.status !== 'draft') reject('只有草稿狀態的方法包可以發布', 409);
     const partner = (await getPartnerTutor(store, current.partnerTutorId)) ?? reject('找不到對應的合作導師', 404);
@@ -610,7 +646,7 @@ export async function publishPlaybookVersion(store: Store, id: string, version: 
     if (!current.tutorConfirmedAt) {
       reject('發布前必須先完成「合作導師確認」門禁', 409, 'TUTOR_CONFIRMATION_REQUIRED');
     }
-    if (!current.sandboxPassedAt) {
+    if (!hasVerifiedSandbox(current)) {
       reject('發布前必須先通過 3–5 道單元黃金檢驗題的沙盒試聊驗證', 409, 'SANDBOX_VERIFICATION_REQUIRED');
     }
 
@@ -640,16 +676,18 @@ export async function publishPlaybookVersion(store: Store, id: string, version: 
 }
 
 export async function archivePlaybookVersion(store: Store, id: string, version: number): Promise<TeachingPlaybookVersion> {
-  const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
-  const now = new Date().toISOString();
-  const archived: TeachingPlaybookVersion = {
-    ...current,
-    status: 'archived',
-    archivedAt: now,
-    updatedAt: now,
-  };
-  await store.db.prepare('UPDATE teaching_playbooks SET status=?, updated_at=?, body=? WHERE id=? AND version=?').run('archived', now, JSON.stringify(archived), id, version);
-  return archived;
+  return withPlaybookVersionLock(store, id, version, async () => {
+    const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
+    const now = new Date().toISOString();
+    const archived: TeachingPlaybookVersion = {
+      ...current,
+      status: 'archived',
+      archivedAt: now,
+      updatedAt: now,
+    };
+    await store.db.prepare('UPDATE teaching_playbooks SET status=?, updated_at=?, body=? WHERE id=? AND version=?').run('archived', now, JSON.stringify(archived), id, version);
+    return archived;
+  });
 }
 
 // --- Public Tutor Discovery & Runtime Resolution ---
@@ -1017,34 +1055,38 @@ export async function getPartnerTutorForUser(store: Store, userId: string): Prom
 
 /** Tutor pulls a submitted draft back (before publication) so it can be edited again. */
 export async function withdrawTutorConfirmation(store: Store, id: string, version: number): Promise<TeachingPlaybookVersion> {
-  const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
-  if (current.status !== 'draft') reject('只有尚未發布的草稿可以撤回提交', 409);
-  if (!current.tutorConfirmedAt) reject('此草稿尚未提交審核', 409);
-  const now = new Date().toISOString();
-  const next: TeachingPlaybookVersion = { ...current, tutorConfirmedAt: undefined, tutorConfirmedBy: undefined, tutorConfirmNote: undefined, updatedAt: now };
-  await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
-  return next;
+  return withPlaybookVersionLock(store, id, version, async () => {
+    const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
+    if (current.status !== 'draft') reject('只有尚未發布的草稿可以撤回提交', 409);
+    if (!current.tutorConfirmedAt) reject('此草稿尚未提交審核', 409);
+    const now = new Date().toISOString();
+    const next: TeachingPlaybookVersion = { ...current, tutorConfirmedAt: undefined, tutorConfirmedBy: undefined, tutorConfirmNote: undefined, updatedAt: now };
+    await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
+    return next;
+  });
 }
 
 /** Reviewer returns a submitted draft to the Partner Tutor with a required note; the tutor gate must be passed again. */
 export async function returnPlaybookToTutor(store: Store, id: string, version: number, reviewer: Identity, note: unknown): Promise<TeachingPlaybookVersion> {
-  const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
-  if (current.status !== 'draft') reject('只有尚未發布的草稿可以退回修改', 409);
-  const text = String(note ?? '').trim();
-  if (text.length < 4 || text.length > 1000) reject('請寫下 4–1000 字的退回原因，方便合作導師修改');
-  const now = new Date().toISOString();
-  const next: TeachingPlaybookVersion = {
-    ...current,
-    tutorConfirmedAt: undefined,
-    tutorConfirmedBy: undefined,
-    tutorConfirmNote: undefined,
-    reviewerReturnNote: text,
-    reviewerReturnedAt: now,
-    reviewerReturnedBy: reviewer.username,
-    updatedAt: now,
-  };
-  await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
-  return next;
+  return withPlaybookVersionLock(store, id, version, async () => {
+    const current = (await getPlaybookVersion(store, id, version)) ?? reject('找不到該教學方法包版本', 404);
+    if (current.status !== 'draft') reject('只有尚未發布的草稿可以退回修改', 409);
+    const text = String(note ?? '').trim();
+    if (text.length < 4 || text.length > 1000) reject('請寫下 4–1000 字的退回原因，方便合作導師修改');
+    const now = new Date().toISOString();
+    const next: TeachingPlaybookVersion = {
+      ...current,
+      tutorConfirmedAt: undefined,
+      tutorConfirmedBy: undefined,
+      tutorConfirmNote: undefined,
+      reviewerReturnNote: text,
+      reviewerReturnedAt: now,
+      reviewerReturnedBy: reviewer.username,
+      updatedAt: now,
+    };
+    await store.db.prepare('UPDATE teaching_playbooks SET updated_at=?, body=? WHERE id=? AND version=?').run(now, JSON.stringify(next), id, version);
+    return next;
+  });
 }
 
 /** Start a new editable draft version from any existing version (published versions stay immutable). */

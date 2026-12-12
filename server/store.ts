@@ -1,3 +1,4 @@
+import { PG_LOCKS, acquirePgAdvisoryLock } from './locks.ts';
 import { SqliteDatabase, PostgresDatabase } from './database.ts';
 import type { Database as StorageDatabase } from './database.ts';
 import { randomBytes, scryptSync, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -104,11 +105,11 @@ export class Store {
   }
   async close(){await this.ready.catch(()=>{});await this.db.close()}
   transaction<T>(fn:()=>T|Promise<T>):Promise<T>{return this.db.transaction(fn)}
-  contentTransaction<T>(fn:()=>T|Promise<T>):Promise<T>{return this.transaction(async()=>{if(this.db.kind==='postgres')await this.db.exec('SELECT pg_advisory_xact_lock(1784236903)');return fn()})}
+  contentTransaction<T>(fn:()=>T|Promise<T>):Promise<T>{return this.transaction(async()=>{await acquirePgAdvisoryLock(this.db, PG_LOCKS.CONTENT_PACKS);return fn()})}
   async userCount(){return Number((await this.db.prepare('SELECT count(*) as n FROM users').get())!.n)}
   async createUser(username:string,password:string,name:string,role:Role,firstUserOnly=false):Promise<Identity>{
     const id=crypto.randomUUID();const hash=passwordHash(password);
-    return this.transaction(async()=>{if(firstUserOnly&&this.db.kind==='postgres')await this.db.exec("SELECT pg_advisory_xact_lock(1784236901)");if(firstUserOnly&&await this.userCount()!==0)throw new Error('已有帳戶，拒絕重新初始化或覆寫管理員。');await this.db.prepare('INSERT INTO users VALUES(?,?,?,?,?)').run(id,username.toLowerCase(),name,role,hash);await this.db.prepare('INSERT INTO students VALUES(?,?,?)').run(id,0,JSON.stringify(newState(name)));return {id,username:username.toLowerCase(),name,role}});
+    return this.transaction(async()=>{if(firstUserOnly)await acquirePgAdvisoryLock(this.db, PG_LOCKS.FIRST_USER);if(firstUserOnly&&await this.userCount()!==0)throw new Error('已有帳戶，拒絕重新初始化或覆寫管理員。');await this.db.prepare('INSERT INTO users VALUES(?,?,?,?,?)').run(id,username.toLowerCase(),name,role,hash);await this.db.prepare('INSERT INTO students VALUES(?,?,?)').run(id,0,JSON.stringify(newState(name)));return {id,username:username.toLowerCase(),name,role}});
   }
   async authenticate(username:string,password:string):Promise<Identity|null>{const row=await this.db.prepare('SELECT * FROM users WHERE username=?').get(username.toLowerCase());if(!row||!passwordMatches(password,row.password))return null;return {id:row.id,username:row.username,name:row.name,role:row.role}}
   async session(user:Identity){const token=randomBytes(32).toString('hex');await this.db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());await this.db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),user.id,Date.now()+7*86400000);return token}
@@ -129,7 +130,7 @@ export class Store {
   async putFile(id:string,userId:string,name:string,type:string,bytes:Buffer){
     return this.transaction(async()=>{
     if(this.db.kind==='postgres'){
-      await this.db.exec('SELECT pg_advisory_xact_lock(1784236902)');
+      await acquirePgAdvisoryLock(this.db, PG_LOCKS.STUDENT_FILES);
       const used=Number((await this.db.prepare('SELECT COALESCE(SUM(LENGTH(data)),0) AS n FROM files').get())!.n);
       if(used+bytes.length>100*1024*1024)throw Object.assign(new Error('免費試用附件容量已滿，請聯絡維護者；本次未上傳。'),{status:413,code:'STORAGE_LIMIT'});
     }

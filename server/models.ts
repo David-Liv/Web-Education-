@@ -6,6 +6,11 @@ import { isAllowedModel } from '../src/model-catalog.ts';
 export const DEFAULT_MAX_RETRIES = 3;
 export const DEFAULT_MAX_TOKENS = 60000;
 export const PROVIDER_TIMEOUT_MS = 240000;
+
+export function chatExecutionTimeoutMs(maxRetries?: number): number {
+  const retryCount = typeof maxRetries === 'number' ? Math.max(0, Math.min(5, Math.floor(maxRetries))) : DEFAULT_MAX_RETRIES;
+  return PROVIDER_TIMEOUT_MS * 2 + retryCount * 60000;
+}
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function isRecord(value:unknown):value is Record<string,unknown>{

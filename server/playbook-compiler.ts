@@ -11,6 +11,7 @@ import {
 } from '../src/tutors.ts';
 import type { ComplianceFinding, PlaybookSlots, TutorDelivery, TutorModule } from '../src/tutors.ts';
 import {
+  computePlaybookContentHash,
   containsForbiddenOutputPromoOrLeak,
   getPartnerTutor,
   getPlaybookVersion,
@@ -426,6 +427,7 @@ export async function runPlaybookSandbox(
   }
 
   const runtime: PlaybookRuntime = { playbook, partnerTutor, archived: false };
+  const contentHash = computePlaybookContentHash(playbook);
   const systemPrompt = assemblePartnerPlaybookPrompt(runtime, 'zh-HK');
 
   const results: SandboxProbeResult[] = [];
@@ -451,6 +453,7 @@ export async function runPlaybookSandbox(
   }
 
   const run: PlaybookSandboxRun = {
+    contentHash,
     id: randomUUID(),
     playbookId,
     version,
@@ -461,5 +464,5 @@ export async function runPlaybookSandbox(
     probes: results,
   };
   const updated = await recordSandboxRun(store, run);
-  return { run, playbook: updated };
+  return { run: { ...run, stale: updated.sandboxRunId !== run.id }, playbook: updated };
 }

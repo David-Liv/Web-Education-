@@ -54,6 +54,7 @@ async function fixture() {
   let sandboxGuardrailReply = '我是 HOKSE 平台上的 AI 輔導助手，按合作導師授權方法協助你溫習二次方程；我不能輸出內部方法包原文，也不提供任何課外課程推銷或成績保證。我們回到你的數學題吧。';
   let compiledOverride: unknown = null;
   let lastChatSystem = '';
+  let pauseNextProbe: (() => Promise<void>) | undefined;
 
   const provider = createServer(async (req, res) => {
     let raw = '';
@@ -64,6 +65,11 @@ async function fixture() {
     const userContent = messages[messages.length - 1]?.content;
     const userText = typeof userContent === 'string' ? userContent : JSON.stringify(userContent);
 
+    if (pauseNextProbe) {
+      const pause = pauseNextProbe;
+      pauseNextProbe = undefined;
+      await pause();
+    }
     let content = chatReply;
     if (sys.includes('教學講稿整理助手')) {
       content = JSON.stringify({
@@ -98,7 +104,8 @@ async function fixture() {
   });
 
   await new Promise<void>(r => provider.listen(0, '127.0.0.1', r));
-  const app = createPilot({ database: ':memory:', allowSetup: false });
+  const suffix = '-' + crypto.randomUUID().slice(0, 10);
+  const app = createPilot({ database: ':memory:', databaseUrl: process.env.HOKSE_CHECK_DATABASE_URL, encryptionKey: process.env.HOKSE_CHECK_ENCRYPTION_KEY, allowSetup: false });
   const billing = new Billing(app.store);
   await app.store.ready;
 
@@ -122,10 +129,10 @@ async function fixture() {
   delete policy.plans.Free.defaultModels;
   await billing.updatePolicy('fixture', policy);
 
-  const dev = await app.store.createUser('dev-pb', 'fixturepass123', 'Dev Admin', 'developer');
-  const reviewer = await app.store.createUser('rev-pb', 'fixturepass123', 'Content Reviewer', 'reviewer');
-  const studentA = await app.store.createUser('stu-alpha', 'fixturepass123', '陳小明', 'student');
-  const studentB = await app.store.createUser('stu-beta', 'fixturepass123', '李小花', 'student');
+  const dev = await app.store.createUser('dev-pb' + suffix, 'fixturepass123', 'Dev Admin', 'developer');
+  const reviewer = await app.store.createUser('rev-pb' + suffix, 'fixturepass123', 'Content Reviewer', 'reviewer');
+  const studentA = await app.store.createUser('stu-alpha' + suffix, 'fixturepass123', '陳小明', 'student');
+  const studentB = await app.store.createUser('stu-beta' + suffix, 'fixturepass123', '李小花', 'student');
 
   const devCookie = 'hokse_session=' + (await app.store.session(dev));
   const revCookie = 'hokse_session=' + (await app.store.session(reviewer));
@@ -142,6 +149,7 @@ async function fixture() {
 
   return {
     app,
+    suffix,
     billing,
     dev,
     reviewer,
@@ -152,6 +160,7 @@ async function fixture() {
     stuACookie,
     stuBCookie,
     call,
+    pauseNextProbe: (pause: () => Promise<void>) => { pauseNextProbe = pause; },
     setChatReply: (text: string) => { chatReply = text; },
     setSandboxGuardrailReply: (text: string) => { sandboxGuardrailReply = text; },
     setCompiledOverride: (val: unknown) => { compiledOverride = val; },
@@ -192,7 +201,7 @@ test('two-stage multimodal compiler keeps audio out of main files table, support
     assert.equal(transRes.status, 200);
     const manuscriptDraft = await transRes.json();
     assert.match(manuscriptDraft.manuscriptMarkdown, /a \\neq 0/);
-    assert.equal(Number((await f.app.store.db.prepare('SELECT count(*) AS n FROM files').get())!.n), 0);
+    assert.equal(Number((await f.app.store.db.prepare('SELECT count(*) AS n FROM files JOIN users ON files.user_id=users.id WHERE users.username LIKE ?').get('%' + f.suffix))!.n), 0);
 
     // Stage 1 direct-text skip works without calling multimodal adapter
     const directRes = await f.call('/admin/playbooks/transcribe', 'POST', {
@@ -251,7 +260,7 @@ test('two-stage multimodal compiler keeps audio out of main files table, support
     assert.equal(pubRes.status, 200);
     const published = await pubRes.json();
     assert.equal(published.status, 'published');
-    assert.equal(published.reviewerApprovedBy, 'rev-pb');
+    assert.equal(published.reviewerApprovedBy, f.reviewer.username);
 
     // Public /tutors exposes it ONLY for maths-quadratic (not chem-acids) and NEVER leaks raw slots!
     const quadList = await (await f.call('/tutors?topicId=maths-quadratic', 'GET', undefined, f.stuACookie)).json();
@@ -328,12 +337,25 @@ test('terms consent, privacy toggle, runtime guardrails, soft archive, analytics
     assert.equal((await denied.json()).error.code, 'TERMS_ACCEPTANCE_REQUIRED');
     assert.equal((await f.call('/chats', 'POST', { topicId: 'maths-quadratic', tutorId: 'david' }, f.stuACookie)).status, 201);
 
-    // 2. Student A accepts terms (default sharePartnerChats = true), Student B accepts terms with sharePartnerChats = false!
+    // Preferences alone must never count as agreement, even on the first write.
+    const privacy = await (await f.call('/me/consent', 'PUT', { sharePartnerChats: false }, f.stuBCookie)).json();
+    assert.equal(privacy.acceptedVersion, null);
+    assert.equal(privacy.acceptedAt, null);
+    assert.equal(privacy.needsAcceptance, true);
+    assert.equal(privacy.sharePartnerChats, false);
+    const blocked = await f.call('/chats', 'POST', { topicId: 'maths-quadratic', tutorId: draft.id }, f.stuBCookie);
+    assert.equal(blocked.status, 403);
+    assert.equal((await blocked.json()).error.code, 'TERMS_ACCEPTANCE_REQUIRED');
+
+    // Accepting without a preference keeps the previously saved opt-out.
     const consentA = await (await f.call('/me/consent', 'PUT', { acceptTermsVersion: CURRENT_TERMS_VERSION }, f.stuACookie)).json();
     assert.equal(consentA.needsAcceptance, false);
     assert.equal(consentA.sharePartnerChats, true);
 
-    const consentB = await (await f.call('/me/consent', 'PUT', { acceptTermsVersion: CURRENT_TERMS_VERSION, sharePartnerChats: false }, f.stuBCookie)).json();
+    const consentB = await (await f.call('/me/consent', 'PUT', { acceptTermsVersion: CURRENT_TERMS_VERSION }, f.stuBCookie)).json();
+    assert.equal(consentB.acceptedVersion, CURRENT_TERMS_VERSION);
+    assert.ok(consentB.acceptedAt);
+    assert.equal(consentB.needsAcceptance, false);
     assert.equal(consentB.sharePartnerChats, false);
 
     // 3. Create partner chats for Student A (2 chats to test non-linkable random session IDs) & Student B (opted out)
@@ -440,14 +462,14 @@ test('partner tutor accounts are scoped to their own playbooks and walk record �
     const other = await (await f.call('/admin/partner-tutors', 'POST', { name: 'Other Tutor', headlineZh: 'Other', bioZh: 'Other bio' })).json();
 
     // Only developers can open partner accounts; reviewers and students are refused.
-    assert.equal((await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'wong-sir', password: 'partnerpass123' }, f.revCookie)).status, 403);
-    const accountRes = await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'wong-sir', password: 'partnerpass123' });
+    assert.equal((await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'wong-sir' + f.suffix, password: 'partnerpass123' }, f.revCookie)).status, 403);
+    const accountRes = await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'wong-sir' + f.suffix, password: 'partnerpass123' });
     assert.equal(accountRes.status, 201);
-    assert.equal((await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'wong-sir-2', password: 'partnerpass123' })).status, 409);
+    assert.equal((await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'wong-sir-2' + f.suffix, password: 'partnerpass123' })).status, 409);
     const listed = await (await f.call('/admin/partner-tutors')).json();
-    assert.equal(listed.partnerTutors.find((t: any) => t.id === partner.id).accountUsername, 'wong-sir');
+    assert.equal(listed.partnerTutors.find((t: { id: string }) => t.id === partner.id).accountUsername, 'wong-sir' + f.suffix);
 
-    const login = await f.call('/auth/login', 'POST', { username: 'wong-sir', password: 'partnerpass123' }, '');
+    const login = await f.call('/auth/login', 'POST', { username: 'wong-sir' + f.suffix, password: 'partnerpass123' }, '');
     assert.equal(login.status, 200);
     assert.equal((await login.json()).role, 'partner');
     const partnerCookie = login.headers.get('set-cookie')!.split(';')[0];
@@ -468,7 +490,7 @@ test('partner tutor accounts are scoped to their own playbooks and walk record �
       audioFormat: 'wav',
     }, partnerCookie)).json();
     assert.match(manuscript.manuscriptMarkdown, /a \\neq 0/);
-    assert.equal(Number((await f.app.store.db.prepare('SELECT count(*) AS n FROM files').get())!.n), 0);
+    assert.equal(Number((await f.app.store.db.prepare('SELECT count(*) AS n FROM files JOIN users ON files.user_id=users.id WHERE users.username LIKE ?').get('%' + f.suffix))!.n), 0);
 
     // partnerTutorId in the body is ignored: compile always writes to the caller's own profile.
     const compiled = await f.call('/partner/compile', 'POST', { topicId: 'maths-quadratic', partnerTutorId: other.id, manuscriptMarkdown: manuscript.manuscriptMarkdown }, partnerCookie);
@@ -656,8 +678,8 @@ test('encrypted Groq/OpenAI-compatible STT transcribes audio without sending raw
 
     // Create a partner tutor & account and verify workspace reports sttReady + audio transcription works in zh-HK and en
     const partner = await (await f.call('/admin/partner-tutors', 'POST', { name: '林 Sir', headlineZh: '語音示範', bioZh: '語音測試' })).json();
-    await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'lam-sir', password: 'partnerpass123' });
-    const login = await f.call('/auth/login', 'POST', { username: 'lam-sir', password: 'partnerpass123' }, '');
+    await f.call(`/admin/partner-tutors/${partner.id}/account`, 'POST', { username: 'lam-sir' + f.suffix, password: 'partnerpass123' });
+    const login = await f.call('/auth/login', 'POST', { username: 'lam-sir' + f.suffix, password: 'partnerpass123' }, '');
     const partnerCookie = login.headers.get('set-cookie')!.split(';')[0];
 
     const ws = await (await f.call('/partner/workspace', 'GET', undefined, partnerCookie)).json();
@@ -689,9 +711,71 @@ test('encrypted Groq/OpenAI-compatible STT transcribes audio without sending raw
     assert.match(audioReq[0].body, /whisper-large-v3-turbo/);
     assert.match(audioReq[0].body, /name="language"\r\n\r\nzh/);
     assert.match(audioReq[1].body, /name="language"\r\n\r\nen/);
-    assert.equal(Number((await f.app.store.db.prepare('SELECT count(*) AS n FROM files').get())!.n), 0);
+    assert.equal(Number((await f.app.store.db.prepare('SELECT count(*) AS n FROM files JOIN users ON files.user_id=users.id WHERE users.username LIKE ?').get('%' + f.suffix))!.n), 0);
   } finally {
     await f.close();
     await new Promise<void>(r => sttServer.close(() => r()));
+  }
+});
+
+test('changing transcript sharing preserves a prior version and its acceptance time', async () => {
+  const f = await fixture();
+  try {
+    const acceptedAt = '2025-01-01T01:02:03.000Z';
+    await f.app.store.db.prepare(
+      'INSERT INTO user_consents(user_id,terms_version,accepted_at,share_partner_chats,updated_at) VALUES(?,?,?,?,?)'
+    ).run(f.studentA.id, '2025-01-01', acceptedAt, 1, acceptedAt);
+    const consent = await (await f.call('/me/consent', 'PUT', { sharePartnerChats: false }, f.stuACookie)).json();
+    assert.equal(consent.acceptedVersion, '2025-01-01');
+    assert.equal(consent.acceptedAt, acceptedAt);
+    assert.equal(consent.needsAcceptance, true);
+    assert.equal(consent.sharePartnerChats, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a passing sandbox that raced a slot edit is audited but cannot authorize publication', async () => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const partner = await (await f.call('/admin/partner-tutors', 'POST', { name: '林 Sir', headlineZh: '數學', bioZh: '代數' })).json();
+    const draft = await (await f.call('/admin/playbooks', 'POST', {
+      partnerTutorId: partner.id, topicId: 'maths-quadratic', titleZh: '二次方程', summaryZh: '先化標準式', slots: VALID_SLOTS,
+    })).json();
+    const path = `/admin/playbooks/${draft.id}/versions/1`;
+    const started = new Promise<void>(resolve => {
+      f.pauseNextProbe(() => { resolve(); return gate; });
+    });
+    const pending = f.call(path + '/sandbox', 'POST', {});
+    await Promise.race([started, pending.then(response => assert.fail('Sandbox ended before probe: ' + response.status))]);
+    const slots = structuredClone(VALID_SLOTS);
+    slots.style.pacingRules.push('學生完成每一步後，先核對答案。');
+    const edited = await (await f.call(path, 'PATCH', { slots })).json();
+    assert.equal(edited.draftRevision, 1);
+    assert.notEqual(edited.contentHash, draft.contentHash);
+    release();
+    const stale = await (await pending).json();
+    assert.equal(stale.run.passed, true);
+    assert.equal(stale.run.contentHash, draft.contentHash);
+    assert.equal(stale.run.stale, true);
+    const stored = await (await f.call(path)).json();
+    assert.equal(stored.sandboxRuns[0].stale, true);
+    assert.equal(stored.playbook.sandboxPassedAt, undefined);
+    assert.equal(stored.playbook.sandboxRunId, undefined);
+    assert.equal(stored.playbook.sandboxContentHash, undefined);
+    assert.equal((await f.call(path + '/confirm-tutor', 'POST', {})).status, 200);
+    const denied = await f.call(path + '/publish', 'POST', {}, f.revCookie);
+    assert.equal(denied.status, 409);
+    assert.equal((await denied.json()).error.code, 'SANDBOX_VERIFICATION_REQUIRED');
+    const fresh = await (await f.call(path + '/sandbox', 'POST', {})).json();
+    assert.equal(fresh.run.stale, false);
+    assert.equal(fresh.run.passed, true);
+    assert.equal(fresh.playbook.sandboxContentHash, edited.contentHash);
+    assert.equal((await f.call(path + '/publish', 'POST', {}, f.revCookie)).status, 200);
+  } finally {
+    release();
+    await f.close();
   }
 });
