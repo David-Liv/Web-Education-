@@ -1034,15 +1034,15 @@ body.dse-calc-open .app-main{padding-right:326px;transition:padding-right .2s ea
 .sb-sprite-motion{will-change:transform}
 .sb-sprite-flip.is-flipped{transform:scaleX(-1)}
 .sb-sprite-viewport{display:block;width:100%;height:100%;overflow:hidden}
-.sb-sprite-sheet{display:block;height:100%;max-width:none;pointer-events:none;will-change:transform;image-rendering:auto}
+.sb-sprite-canvas,.sb-sprite-sheet{display:block;width:100%;height:100%;max-width:none;pointer-events:none;image-rendering:auto}
 .sb-sprite-acc{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .sb-sprite-shadow{position:absolute;left:50%;bottom:2%;width:64%;height:11%;border-radius:50%;background:rgba(20,42,32,.2);filter:blur(1.5px);pointer-events:none;transition:transform .12s linear}
 .starbean-sprite.sb-wide-scene .sb-sprite-shadow{width:78%;bottom:3%}
 .starbean-sprite.sb-mood-dragged .sb-sprite-shadow{opacity:.48;width:44%}
 /* Legacy CSS filter fallback only when a custom pet package lacks dedicated palette skin sheets (.sb-skin-filter) */
-.starbean-sprite.sb-skin-filter.sb-skin-coral .sb-sprite-sheet{filter:hue-rotate(-26deg) saturate(1.12)}
-.starbean-sprite.sb-skin-filter.sb-skin-emerald .sb-sprite-sheet{filter:hue-rotate(106deg) saturate(.95)}
-.starbean-sprite.sb-skin-filter.sb-skin-cobalt .sb-sprite-sheet{filter:hue-rotate(176deg) saturate(1.06)}
+.starbean-sprite.sb-skin-filter.sb-skin-coral .sb-sprite-canvas,.starbean-sprite.sb-skin-filter.sb-skin-coral .sb-sprite-sheet{filter:hue-rotate(-26deg) saturate(1.12)}
+.starbean-sprite.sb-skin-filter.sb-skin-emerald .sb-sprite-canvas,.starbean-sprite.sb-skin-filter.sb-skin-emerald .sb-sprite-sheet{filter:hue-rotate(106deg) saturate(.95)}
+.starbean-sprite.sb-skin-filter.sb-skin-cobalt .sb-sprite-canvas,.starbean-sprite.sb-skin-filter.sb-skin-cobalt .sb-sprite-sheet{filter:hue-rotate(176deg) saturate(1.06)}
 
 /* Tasteful GPU micro-animations on dedicated .sb-sprite-motion layer for 1-frame static poses (multi-frame strips use native hold-frame timelines with pinned ground baselines!) */
 .starbean-sprite[data-frames="1"].sb-animated.sb-mood-celebrate .sb-sprite-motion{animation:sb-sprite-celebrate .76s cubic-bezier(.34,1.35,.64,1) infinite}

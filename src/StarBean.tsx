@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useCallback, useId, useState } from 'react';
 import { STARBEAN_PALETTES, isWideStarBeanMood } from './mascot-events';
 import type { StarBeanAccessory, StarBeanColor, StarBeanMood } from './mascot-events';
 import { resolveStarBeanSpriteClip } from './mascot-sprites';
@@ -48,6 +48,9 @@ export function StarBean({
 }: StarBeanProps) {
   const clipId = useId();
   const [spriteFailedSrc, setSpriteFailedSrc] = useState<string | null>(null);
+  const handleSpriteError = useCallback((failedSrc: string) => {
+    setSpriteFailedSrc(failedSrc);
+  }, []);
   const palette = STARBEAN_PALETTES[color] ?? STARBEAN_PALETTES.amber;
   const isWorking =
     mood === 'thinking' ||
@@ -81,7 +84,7 @@ export function StarBean({
         frameIndex={frameIndex}
         shadowScale={shadowScale}
         label={label}
-        onSpriteError={() => setSpriteFailedSrc(clip.src)}
+        onSpriteError={handleSpriteError}
       />
     );
   }

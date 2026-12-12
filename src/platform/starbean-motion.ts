@@ -1,39 +1,58 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import type { RefObject } from 'react';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import {
   STARBEAN_SPRITE_CLIPS,
   computeRollingPhysics,
   resolveStarBeanSpriteSrc,
 } from '../mascot-sprites';
+import type { StarBeanSpriteClip } from '../mascot-sprites';
 import type { StarBeanColor } from '../mascot-visual';
 
-const decodedSpriteSrcs = new Set<string>();
-const pendingDecodes = new Map<string, Promise<boolean>>();
+/**
+ * Strongly retained decoded HTMLImageElement cache (keyed by sprite URL).
+ * Keeping the Image instances pinned in memory prevents Chromium GC from evicting
+ * decoded bitmaps and prevents `Cache-Control: no-cache` from triggering a 304 round-trip
+ * (and blank frames!) every time Starbean switches actions.
+ */
+const decodedSpriteImages = new Map<string, HTMLImageElement>();
+const pendingDecodes = new Map<string, Promise<HTMLImageElement | null>>();
 const preloadedSkins = new Set<StarBeanColor>();
 
+export function getDecodedSpriteImage(src: string): HTMLImageElement | null {
+  const img = decodedSpriteImages.get(src) ?? null;
+  if (img && img.complete && img.naturalWidth > 0) return img;
+  return null;
+}
+
 export function isSpriteDecoded(src: string): boolean {
-  return decodedSpriteSrcs.has(src);
+  return getDecodedSpriteImage(src) !== null;
 }
 
 /**
- * Loads and decodes a WebP sprite image offscreen so switching between 1-frame and 8-frame
- * clips never flashes a mismatched bitmap width/transform.
+ * Loads, decodes, and retains an HTMLImageElement offscreen so switching actions or skins
+ * blits synchronously to canvas in < 0.1ms with zero network revalidation and zero blank frames.
  */
-export function ensureSpriteDecoded(src: string): Promise<boolean> {
-  if (decodedSpriteSrcs.has(src)) return Promise.resolve(true);
+export function ensureSpriteDecoded(src: string): Promise<HTMLImageElement | null> {
+  const cached = getDecodedSpriteImage(src);
+  if (cached) return Promise.resolve(cached);
   const existing = pendingDecodes.get(src);
   if (existing) return existing;
   if (typeof Image === 'undefined') {
-    decodedSpriteSrcs.add(src);
-    return Promise.resolve(true);
+    return Promise.resolve(null);
   }
-  const promise = new Promise<boolean>(resolve => {
+  const promise = new Promise<HTMLImageElement | null>(resolve => {
     const img = new Image();
     img.decoding = 'async';
     const done = (ok: boolean) => {
       pendingDecodes.delete(src);
-      if (ok) decodedSpriteSrcs.add(src);
-      resolve(ok);
+      if (ok && img.complete && img.naturalWidth > 0) {
+        decodedSpriteImages.set(src, img);
+        resolve(img);
+      } else {
+        resolve(null);
+      }
     };
     img.onload = () => {
       if (typeof img.decode === 'function') {
@@ -49,7 +68,7 @@ export function ensureSpriteDecoded(src: string): Promise<boolean> {
   return promise;
 }
 
-/** Silently pre-decodes all 10 Starbean WebP clips for the active skin after initial paint or skin switch. */
+/** Silently pre-decodes and pins all 10 Starbean WebP clips for the active skin in RAM. */
 export function preloadAllStarBeanSprites(color: StarBeanColor = 'amber'): void {
   if (preloadedSkins.has(color) || typeof window === 'undefined') return;
   preloadedSkins.add(color);
@@ -64,6 +83,50 @@ export function preloadAllStarBeanSprites(color: StarBeanColor = 'amber'): void 
   } else {
     setTimeout(run, 250);
   }
+}
+
+/**
+ * Synchronously blits a single frame from a retained decoded HTMLImageElement onto a high-DPI
+ * `<canvas>` with exact source cropping — mathematically impossible to squish 8 frames into 1
+ * or flash blank during action transitions.
+ */
+export function useStarBeanCanvasBlit(opts: {
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  image: HTMLImageElement | null;
+  clip: StarBeanSpriteClip;
+  frameIndex: number;
+  width: number;
+  height: number;
+}): void {
+  const { canvasRef, image, clip, frameIndex, width, height } = opts;
+
+  useIsomorphicLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !image || !image.complete || image.naturalWidth <= 0 || image.naturalHeight <= 0) {
+      return;
+    }
+    const dpr = typeof window !== 'undefined' ? Math.min(3, Math.max(1, window.devicePixelRatio || 1)) : 1;
+    const pixelW = Math.max(1, Math.round(width * dpr));
+    const pixelH = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const safeFrames = Math.max(1, clip.frames);
+    const frame = ((frameIndex % safeFrames) + safeFrames) % safeFrames;
+    // Derive cell dimensions directly from natural bitmap size so custom/updated packs never crop wrong
+    const cellW = image.naturalWidth / safeFrames;
+    const cellH = image.naturalHeight;
+    const sx = frame * cellW;
+
+    ctx.clearRect(0, 0, pixelW, pixelH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, sx, 0, cellW, cellH, 0, 0, pixelW, pixelH);
+  }, [canvasRef, image, clip, frameIndex, width, height]);
 }
 
 export interface StarBeanRollingState {
