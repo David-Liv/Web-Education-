@@ -1,3 +1,4 @@
+import { publicAssetUrl } from './platform/environment';
 import { Fragment, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -38,7 +39,7 @@ export function renderGuideBlocks(text: string, onZoomImage?: (alt: string, src:
             onClick={() => onZoomImage?.(alt, src)}
             aria-label={alt || 'Zoom image'}
           >
-            <img src={src} alt={alt} loading="lazy" />
+            <img src={publicAssetUrl(src)} alt={alt} loading="lazy" />
           </button>
           {alt && <figcaption>{alt}</figcaption>}
         </figure>
@@ -164,7 +165,7 @@ export function GuideStepCarousel({
           onClick={() => setZoomed(true)}
           aria-label={english ? `Enlarge screenshot: ${current.title}` : `放大檢視截圖：${current.title}`}
         >
-          <img src={current.src} alt={current.alt || current.title} loading="lazy" />
+          <img src={publicAssetUrl(current.src)} alt={current.alt || current.title} loading="lazy" />
         </button>
 
         {current.body && (
@@ -206,7 +207,7 @@ export function GuideStepCarousel({
           wide
         >
           <div className="guide-lightbox">
-            <img src={current.src} alt={current.alt || current.title} />
+            <img src={publicAssetUrl(current.src)} alt={current.alt || current.title} />
             {current.body && <div className="guide-slide-caption">{renderGuideBlocks(current.body)}</div>}
             {multi && (
               <div className="guide-slide-footer">

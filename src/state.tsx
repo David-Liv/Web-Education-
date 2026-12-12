@@ -1,3 +1,4 @@
+import { publicAssetUrl } from './platform/environment';
 import {LanguageSwitch} from './i18n';
 import {localizeCatalog} from './i18n-catalog';
 import { ui, useInterfaceLanguage } from "./i18n";
@@ -163,7 +164,7 @@ export function AppProvider({ children }: {
     const fallback = <main className="boot-state"><p>{ui('正在載入')}</p></main>;
     if (auth) {
         if (!auth.setup && location.pathname.startsWith('/forum') && !loginRequested) {
-            return <Suspense fallback={fallback}><div className="forum-guest-shell"><header className="forum-guest-topbar"><div className="forum-guest-brand"><img src="/favicon.svg" width="28" alt={ui("學序")}/><strong>{ui("學序 · 同學討論區")}</strong></div><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><LanguageSwitch/><button type="button" className="btn primary" onClick={() => setLoginRequested(true)}>{ui("登入／註冊參與討論")}</button></div></header><main className="forum-guest-main"><Routes><Route path="/forum" element={<ForumPage guest onRequireLogin={() => setLoginRequested(true)}/>}/><Route path="/forum/post/:postId" element={<ForumPage guest onRequireLogin={() => setLoginRequested(true)}/>}/><Route path="*" element={<ForumPage guest onRequireLogin={() => setLoginRequested(true)}/>}/></Routes></main></div></Suspense>;
+            return <Suspense fallback={fallback}><div className="forum-guest-shell"><header className="forum-guest-topbar"><div className="forum-guest-brand"><img src={publicAssetUrl('favicon.svg')} width="28" alt={ui("學序")}/><strong>{ui("學序 · 同學討論區")}</strong></div><div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><LanguageSwitch/><button type="button" className="btn primary" onClick={() => setLoginRequested(true)}>{ui("登入／註冊參與討論")}</button></div></header><main className="forum-guest-main"><Routes><Route path="/forum" element={<ForumPage guest onRequireLogin={() => setLoginRequested(true)}/>}/><Route path="/forum/post/:postId" element={<ForumPage guest onRequireLogin={() => setLoginRequested(true)}/>}/><Route path="*" element={<ForumPage guest onRequireLogin={() => setLoginRequested(true)}/>}/></Routes></main></div></Suspense>;
         }
         return <Login setup={auth.setup} registrationMode={auth.registrationMode} passwordResetEnabled={auth.passwordResetEnabled} onDone={() => { setLoginRequested(false); void load(); }} onBackToForum={!auth.setup && location.pathname.startsWith('/forum') ? () => setLoginRequested(false) : undefined}/>;
     }

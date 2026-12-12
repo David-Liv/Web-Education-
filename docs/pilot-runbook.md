@@ -140,6 +140,7 @@ pnpm server
 
 - 後端 `HOKSE_ALLOWED_ORIGINS`：逗號分隔的跨源白名單（例如 `capacitor://localhost,tauri://localhost`）；忽略 `*` 通配符，且不開放跨源 Cookie（不發送 `Access-Control-Allow-Credentials`）。
 - 前端 `VITE_AUTH_MODE=bearer`：將認證切換為 `X-Hokse-Auth-Mode: bearer` 與 `Authorization: Bearer` 令牌模式（預設 `cookie` 模式絕不在前端儲存令牌）。
+- 前端 `VITE_PUBLIC_WEB_ORIGIN=https://example.com` 指定原生殼分享連結使用的公開 Web 網域。未設定時從絕對 `VITE_API_BASE_URL` 推導，其次使用目前的 HTTP(S) 網域。網頁版無需設定，原生殼若無可用網域則只產生相對路徑。
 - 前端 `VITE_ROUTER_MODE=hash`：強制使用 `HashRouter`（`file:` 協議亦會自動回退至 `HashRouter`，其餘預設 `BrowserRouter`）。
 
 ## GitHub Actions 與密鑰保護（2026-11-02）

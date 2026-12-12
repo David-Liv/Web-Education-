@@ -1,3 +1,4 @@
+import { publicAssetUrl } from '../platform/environment';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, NavLink, Route, Routes } from 'react-router-dom';
 import { LanguageSwitch, ui, useInterfaceLanguage } from '../i18n';
@@ -49,7 +50,7 @@ export function PartnerApp({ name, demo = false, onLogout }: { name: string; dem
     <div className="ps-shell">
       <header className="ps-topbar">
         <div className="ps-brand">
-          <img src="/favicon.svg" width="28" height="28" alt="" />
+          <img src={publicAssetUrl('favicon.svg')} width="28" height="28" alt="" />
           <div>
             <strong>{ui('學序')}</strong>
             <span>{ui('合作導師工作室')}</span>

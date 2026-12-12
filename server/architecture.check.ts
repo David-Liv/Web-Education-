@@ -293,6 +293,52 @@ test('Harness 护栏 9（跨端文件下载与路由适配护栏）', () => {
   const files = walkSrcImplFiles();
 
   assertRatchet({
+    name: 'LEGACY_RAW_API_MEDIA_RATCHET',
+    files, baseline: {}, defaultMax: 0, strictTighten: true,
+    exempt: rel => rel === 'ProtectedApiImage.tsx',
+    countInFile: (content, rel) => {
+      if (!rel.endsWith('.tsx') || !content.includes('apiUrl')) return 0;
+      let count = 0;
+      walkAst(parseSource(rel, content), node => {
+        if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
+        if (!['img', 'audio', 'video'].includes(node.tagName.getText())) return;
+        for (const prop of node.attributes.properties) {
+          if (!ts.isJsxAttribute(prop) || prop.name.getText() !== 'src' || !prop.initializer) continue;
+          walkAst(prop.initializer, child => {
+            if (ts.isCallExpression(child) && child.expression.getText() === 'apiUrl') count++;
+          });
+        }
+      });
+      return count;
+    },
+    remediation: '媒体标签无法携带 Bearer 请求头，请使用 ProtectedApiImage 或通过 downloadApiBlob 获取媒体。',
+  });
+
+  assertRatchet({
+    name: 'LEGACY_RAW_MEDIA_RECORDER_RATCHET',
+    files, baseline: {}, defaultMax: 0, strictTighten: true,
+    exempt: rel => rel === 'platform/audio-recorder.ts',
+    countInFile: content => (content.match(/\bMediaRecorder\b|\bnavigator\s*\??\.\s*mediaDevices\s*\??\.\s*getUserMedia\b/g) ?? []).length,
+    remediation: '请通过 platform/audio-recorder.ts 申请麦克风权限及录音。',
+  });
+
+  assertRatchet({
+    name: 'LEGACY_RAW_WINDOW_OPEN_RATCHET',
+    files, baseline: {}, defaultMax: 0, strictTighten: true,
+    exempt: rel => rel === 'platform/environment.ts',
+    countInFile: content => (content.match(/\bwindow\s*\??\.\s*open\s*(?:\?\.)?\s*\(/g) ?? []).length,
+    remediation: '请通过 platform/environment.ts 的 openExternalUrl 打开外链。',
+  });
+
+  assertRatchet({
+    name: 'LEGACY_RAW_CLIPBOARD_RATCHET',
+    files, baseline: {}, defaultMax: 0, strictTighten: true,
+    exempt: rel => rel === 'platform/environment.ts',
+    countInFile: content => (content.match(/\bnavigator\s*\??\.\s*clipboard\b/g) ?? []).length,
+    remediation: '请通过 platform/environment.ts 的 copyText 复制文本。',
+  });
+
+  assertRatchet({
     name: 'LEGACY_RAW_ROUTER_RATCHET',
     files,
     exempt: rel => rel === 'platform/router.tsx',
@@ -447,7 +493,6 @@ const LEGACY_LONG_LINE_RATCHET: Record<string, number> = {
   'src/components.tsx': 10,
   'src/domain.ts': 15,
   'src/i18n-catalog.ts': 3,
-  'src/main.tsx': 1,
   'src/media.ts': 2,
   'src/pages/Billing.tsx': 16,
   'src/pages/Calendar.tsx': 6,

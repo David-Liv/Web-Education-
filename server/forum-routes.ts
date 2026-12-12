@@ -113,7 +113,7 @@ export async function handleForumRoutes(
       'Content-Length': String(img.data.length),
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
-      'Cache-Control': img.isPublic ? 'public, max-age=31536000, immutable' : 'private, no-store',
+      'Cache-Control': img.isPublic ? 'public, max-age=300, must-revalidate' : 'private, no-store',
     });
     res.end(img.data);
     return true;

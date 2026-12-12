@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, downloadApiBlob, parseContentDispositionFilename } from '../api/client';
 import {
   AUTH_TOKEN_STORAGE_KEY, authTokenStore, configureAuthAdapter, createNoopAuthTokenStore,
-  createStorageAuthTokenStore, getAuthMode, isBearerAuthMode, resolveAuthMode,
+  createHydratedAuthTokenStore, hydrateAuthAdapter, createStorageAuthTokenStore, getAuthMode, isBearerAuthMode, resolveAuthMode,
 } from './auth';
 import type { KeyValueStorage } from './storage';
 
@@ -65,6 +65,81 @@ describe('platform auth adapter', () => {
     store.clear();
     expect(store.get()).toBeNull();
     expect(other.get()).toBe('second');
+  });
+});
+
+describe('secure token hydration', () => {
+  function secureBackend() {
+    return {
+      load: vi.fn(async (): Promise<string | null> => 'saved'),
+      save: vi.fn(async (_token: string) => {}),
+      remove: vi.fn(async () => {}),
+    };
+  }
+
+  it('shares startup hydration and exposes the token synchronously before API use', async () => {
+    await hydrateAuthAdapter();
+    const backend = secureBackend();
+    configureAuthAdapter({ mode: 'bearer', tokenStore: createHydratedAuthTokenStore(backend) });
+    expect(authTokenStore.get()).toBeNull();
+    await Promise.all([hydrateAuthAdapter(), hydrateAuthAdapter()]);
+    expect(authTokenStore.get()).toBe('saved');
+    const requests = mockRequests(Response.json({}));
+    await api('/bootstrap');
+    expect(new Headers(requests[0].headers).get('Authorization')).toBe('Bearer saved');
+    expect(backend.load).toHaveBeenCalledTimes(1);
+    expect(backend.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['set', 'clear'])('does not overwrite a local %s before or during hydration', async action => {
+    for (const before of [true, false]) {
+      const backend = secureBackend();
+      const store = createHydratedAuthTokenStore(backend);
+      const pending = before ? undefined : store.hydrate();
+      if (action === 'set') store.set('new');
+      else store.clear();
+      const expected = action === 'set' ? 'new' : null;
+      expect(store.get()).toBe(expected);
+      await pending;
+      await store.hydrate();
+      expect(store.get()).toBe(expected);
+      expect(backend.load).toHaveBeenCalledTimes(before ? 0 : 1);
+    }
+  });
+
+  it('keeps writes ordered across slow saves, failures, logout and a fresh login', async () => {
+    const backend = secureBackend();
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    backend.save.mockReturnValueOnce(blocked).mockRejectedValueOnce(new Error('locked'));
+    backend.remove.mockRejectedValueOnce(new Error('unavailable'));
+    const store = createHydratedAuthTokenStore(backend);
+    await store.hydrate();
+    store.set('first');
+    store.set('second');
+    store.clear();
+    expect(store.get()).toBeNull();
+    store.set('third');
+    await Promise.resolve();
+    expect(backend.save).toHaveBeenCalledTimes(1);
+    expect(backend.remove).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(backend.save).toHaveBeenCalledTimes(3));
+    expect(backend.save.mock.calls).toEqual([['first'], ['second'], ['third']]);
+    const [remove] = backend.remove.mock.invocationCallOrder;
+    expect(remove).toBeGreaterThan(backend.save.mock.invocationCallOrder[1]);
+    expect(remove).toBeLessThan(backend.save.mock.invocationCallOrder[2]);
+    expect(store.get()).toBe('third');
+  });
+
+  it('starts signed out if secure storage fails and can retry', async () => {
+    const backend = secureBackend();
+    backend.load.mockRejectedValueOnce(new Error('locked'));
+    configureAuthAdapter({ mode: 'bearer', tokenStore: createHydratedAuthTokenStore(backend) });
+    await hydrateAuthAdapter();
+    expect(authTokenStore.get()).toBeNull();
+    await hydrateAuthAdapter();
+    expect(authTokenStore.get()).toBe('saved');
   });
 });
 

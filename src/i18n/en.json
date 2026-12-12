@@ -86,6 +86,8 @@
   "暫時未能載入": "Unable to load right now",
   "重新嘗試": "Try again",
   "正在載入": "Loading",
+  "暫時未能載入圖片": "Unable to load the image right now.",
+  "目前環境未允許複製連結": "Your browser or app did not allow copying the link.",
   "正在讀取圖片…": "Loading image…",
   "正在讀取錄音…": "Loading audio…",
   "移除 {0}": "Remove {0}",

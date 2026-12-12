@@ -1,3 +1,4 @@
+import { publicAssetUrl } from './platform/environment';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -854,7 +855,7 @@ export function DirectTopicPage({
                 <div>
                   <strong>Green Fair — Volunteer Briefing</strong>
                   <p className="small muted">{ui('原創合成錄音 · 可播放及回看逐字稿')}</p>
-                  <audio controls src="/audio/listening-demo.wav" />
+                  <audio controls src={publicAssetUrl('audio/listening-demo.wav')} />
                   <details>
                     <summary>{ui('查看逐字稿')}</summary>
                     <p>

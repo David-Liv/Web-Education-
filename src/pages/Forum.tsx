@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { api, apiUrl, uploadForumImage } from '../api/client';
+import { ProtectedApiImage } from '../ProtectedApiImage';
+import { buildPublicWebUrl, copyText } from '../platform/environment';
+import { api, uploadForumImage } from '../api/client';
 import { Badge, Confirm, Empty, Icon, Modal, NetworkError, RichText, Skeleton, Tabs } from '../components';
 import { subjects } from '../data/subjects';
 import { createLatestRequestTracker, isAbortError } from '../platform/latest-request';
@@ -925,10 +927,10 @@ export function ForumPage({
     }
   }
 
-  function handleSharePost(id: string, title: string, visibility: ForumVisibility) {
-    const url = `${window.location.origin}/forum/post/${id}`;
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(url);
+  async function handleSharePost(id: string, title: string, visibility: ForumVisibility) {
+    const url = buildPublicWebUrl(`/forum/post/${id}`);
+    if (!await copyText(url)) {
+      return notify(ui('目前環境未允許複製連結'), 'error');
     }
     notify(
       visibility === 'members'
@@ -1310,7 +1312,7 @@ export function ForumPage({
                             className="forum-image-thumb"
                             onClick={() => setLightboxImageId(imgId)}
                           >
-                            <img src={apiUrl(`/forum/images/${imgId}`)} alt={ui('討論帖附圖')} loading="lazy" />
+                            <ProtectedApiImage apiPath={`/forum/images/${imgId}`} isPublic={detail.visibility === 'public'} alt={ui('討論帖附圖')} loading="lazy" />
                           </button>
                         ))}
                       </div>
@@ -1398,7 +1400,7 @@ export function ForumPage({
                       {detail.visibility === 'public' && (
                         <a
                           className="btn ghost"
-                          href={`https://wa.me/?text=${encodeURIComponent(`${detail.title} — ${window.location.origin}/forum/post/${detail.id}`)}`}
+                          href={`https://wa.me/?text=${encodeURIComponent(`${detail.title} — ${buildPublicWebUrl(`/forum/post/${detail.id}`)}`)}`}
                           target="_blank"
                           rel="noopener noreferrer"
                         >
@@ -2088,7 +2090,7 @@ export function ForumPage({
       {lightboxImageId && (
         <Modal title="查看附圖" wide onClose={() => setLightboxImageId(null)}>
           <div className="forum-lightbox">
-            <img src={apiUrl(`/forum/images/${lightboxImageId}`)} alt={ui('討論帖附圖')} />
+            <ProtectedApiImage apiPath={`/forum/images/${lightboxImageId}`} isPublic={detail?.visibility === 'public'} alt={ui('討論帖附圖')} />
           </div>
         </Modal>
       )}

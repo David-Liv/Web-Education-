@@ -179,6 +179,36 @@ test('isolates login usernames and real names, assigns consistent per-thread ano
   }
 });
 
+test('forum image cache policy follows visibility and members can use Bearer alone', async () => {
+  const f = await createForumFixture();
+  try {
+    const upload = await f.uploadImage(TINY_PNG, 'image/png');
+    assert.equal(upload.status, 201);
+    const imageId = upload.data.id as string;
+    const post = await f.call('/forum/posts', 'POST', {
+      boardId: 'lounge', flair: 'chat', title: '分享附圖', body: '這張圖可以看到嗎？',
+      visibility: 'public', imageIds: [imageId],
+    });
+    assert.equal(post.status, 201);
+    const url = `${f.base}/api/v1/forum/images/${imageId}`;
+    const shared = await fetch(url);
+    assert.equal(shared.status, 200);
+    assert.equal(shared.headers.get('cache-control'), 'public, max-age=300, must-revalidate');
+    assert.deepEqual(Buffer.from(await shared.arrayBuffer()), TINY_PNG);
+
+    const updated = await f.call(`/forum/posts/${post.data.id}`, 'PATCH', { visibility: 'members' });
+    assert.equal(updated.status, 200);
+    assert.equal((await fetch(url)).status, 401);
+    const token = await f.app.store.session(f.users.bob);
+    const member = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(member.status, 200);
+    assert.equal(member.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(Buffer.from(await member.arrayBuffer()), TINY_PNG);
+  } finally {
+    await f.close();
+  }
+});
+
 test('supports polls, positive reactions, anonymized notifications, zero credit/evidence side effects, and binary image protection + cloud backup', async () => {
   const f = await createForumFixture();
   try {

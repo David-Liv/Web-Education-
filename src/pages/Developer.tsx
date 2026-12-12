@@ -1,3 +1,4 @@
+import { copyText } from '../platform/environment';
 import { ui, interfaceLocale, useInterfaceLanguage } from "../i18n";
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -312,8 +313,9 @@ function AuthMailSettings() {
                         type="button"
                         className="btn secondary"
                         onClick={() => {
-                            void navigator.clipboard?.writeText(saved.gasTemplate);
-                            toast('已複製 Google Apps Script 代碼範本');
+                            void copyText(saved.gasTemplate).then(ok => ok
+                                ? toast('已複製 Google Apps Script 代碼範本')
+                                : toast(ui('瀏覽器未允許存取剪貼簿'), 'error'));
                         }}
                     >
                         {ui("複製 GAS 代碼範本")}

@@ -1,3 +1,6 @@
+import { startAudioRecording, type AudioRecordingSession } from './audio-recorder';
+export { microphoneSupported } from './audio-recorder';
+
 // Browser adapter for the Partner Tutor studio: microphone capture, audio normalisation to
 // 16 kHz mono WAV (a format multimodal models accept), image downscaling and file download.
 // Audio never touches storage here: it lives in memory until it is sent for transcription.
@@ -10,49 +13,14 @@ const RAW_UPLOAD_LIMIT = 14 * 1024 * 1024;
 export interface AudioPayload { base64: string; format: 'wav' | 'mp3'; seconds: number | null; bytes: number }
 export interface ImagePayload { mimeType: 'image/jpeg'; dataBase64: string; previewUrl: string; name: string }
 
-export interface RecordingSession {
-  stop: () => Promise<Blob>;
-  cancel: () => void;
-}
+export type RecordingSession = Pick<AudioRecordingSession, 'stop' | 'cancel'>;
 
-export function microphoneSupported(): boolean {
-  return typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== 'undefined';
-}
-
-export async function startRecording(onLevel: (level: number) => void): Promise<RecordingSession> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-  const recorder = new MediaRecorder(stream);
-  const chunks: Blob[] = [];
-  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  const context = new AudioContext();
-  const analyser = context.createAnalyser();
-  analyser.fftSize = 512;
-  context.createMediaStreamSource(stream).connect(analyser);
-  const samples = new Uint8Array(analyser.fftSize);
-  let frame = 0;
-  const tick = () => {
-    analyser.getByteTimeDomainData(samples);
-    let sum = 0;
-    for (const v of samples) sum += ((v - 128) / 128) ** 2;
-    onLevel(Math.min(1, Math.sqrt(sum / samples.length) * 3.2));
-    frame = requestAnimationFrame(tick);
-  };
-  tick();
-  recorder.start(1000);
-  const release = () => {
-    cancelAnimationFrame(frame);
-    stream.getTracks().forEach(t => t.stop());
-    void context.close();
-    onLevel(0);
-  };
-  return {
-    stop: () => new Promise<Blob>((resolve, reject) => {
-      recorder.onstop = () => { release(); resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })); };
-      recorder.onerror = () => { release(); reject(new Error('錄音中斷，請再試一次')); };
-      recorder.stop();
-    }),
-    cancel: () => { recorder.onstop = null; if (recorder.state !== 'inactive') recorder.stop(); release(); },
-  };
+export function startRecording(onLevel: (level: number) => void): Promise<RecordingSession> {
+  return startAudioRecording({
+    audioConstraints: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+    timesliceMs: 1000,
+    onLevel,
+  });
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

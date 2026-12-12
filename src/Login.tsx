@@ -1,3 +1,4 @@
+import { publicAssetUrl } from './platform/environment';
 import { LanguageSwitch, ui, useInterfaceLanguage } from './i18n';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -93,7 +94,7 @@ export function Login({
       <section className="card login-card">
         <LanguageSwitch />
         <div className="login-brand-mascot">
-          <img src="/favicon.svg" width="44" alt={ui("學序")} />
+          <img src={publicAssetUrl('favicon.svg')} width="44" alt={ui("學序")} />
           <StarBean mood={error ? 'error' : busy ? 'thinking' : 'happy'} size={62} label={ui("星豆")} />
         </div>
         <div className="eyebrow">A LITTLE PROGRESS, EVERY DAY</div>

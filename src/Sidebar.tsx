@@ -1,3 +1,4 @@
+import { publicAssetUrl } from './platform/environment';
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Link,NavLink} from 'react-router-dom';
@@ -34,8 +35,8 @@ export function Sidebar({mobile,collapsed,onToggle,onClose}:{mobile:boolean;coll
  const item=([to,label,icon]:NavigationItem)=><NavLink key={to} to={to} data-sidebar-label={ui(label)} onClick={onClose} className={({isActive})=>`nav-item ${isActive?'active':''}`}><Icon name={icon}/><span className="nav-label">{ui(label)}</span>{to==='/review'&&due>0&&<span className="nav-count">{due}</span>}{to==='/learn'&&<span className="ai-small" aria-hidden="true">AI</span>}</NavLink>;
  const tools:NavigationItem[]=[...toolNav,...(realMode?[['/billing','套餐與帳單','creditCard'] as NavigationItem]:[]),...(realMode&&db.pilot?.identity.role!=='student'?[['/developer','內容與開發設定','settings'] as NavigationItem]:[])];
  return <><aside id="main-sidebar" aria-label={ui('主要導覽')} className={`sidebar ${mobile?'open':''}`} onMouseOver={e=>showTip(e.target)} onMouseLeave={()=>setTip(null)} onFocusCapture={e=>showTip(e.target)} onBlurCapture={()=>setTip(null)} onScroll={()=>setTip(null)}>
-  <div className="sidebar-brand-row"><Link className="brand sidebar-brand-full" to="/overview" onClick={onClose}><img src="/favicon.svg" width="38" height="38" alt=""/><div><strong>{ui('學序')}<span>HOKSE</span></strong><small>{ui('你的 DSE 學習工作室')}</small></div></Link>
-   <button type="button" className="sidebar-logo-toggle" aria-label={toggleLabel} aria-expanded={!collapsed} aria-controls="main-navigation" data-sidebar-label={toggleLabel} onClick={()=>{setTip(null);onToggle()}}><img src="/favicon.svg" width="34" height="34" alt=""/><Icon name="sidebarOpen" size={22}/></button>
+  <div className="sidebar-brand-row"><Link className="brand sidebar-brand-full" to="/overview" onClick={onClose}><img src={publicAssetUrl('favicon.svg')} width="38" height="38" alt=""/><div><strong>{ui('學序')}<span>HOKSE</span></strong><small>{ui('你的 DSE 學習工作室')}</small></div></Link>
+   <button type="button" className="sidebar-logo-toggle" aria-label={toggleLabel} aria-expanded={!collapsed} aria-controls="main-navigation" data-sidebar-label={toggleLabel} onClick={()=>{setTip(null);onToggle()}}><img src={publicAssetUrl('favicon.svg')} width="34" height="34" alt=""/><Icon name="sidebarOpen" size={22}/></button>
    <button type="button" className="icon-btn sidebar-collapse" title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} aria-controls="main-navigation" onClick={onToggle}><Icon name="sidebarClose" size={18}/></button>
    <button ref={closeRef} type="button" className="icon-btn sidebar-mobile-close" aria-label={ui('關閉導覽')} onClick={onClose}><Icon name="x" size={20}/></button>
   </div>

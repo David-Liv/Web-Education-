@@ -1,3 +1,4 @@
+import { publicAssetUrl } from '../platform/environment';
 import { version } from '../../package.json';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -326,7 +327,7 @@ export function GuideContent({
       {zoomImage && (
         <Modal title={zoomImage.alt || (english ? 'Preview' : '圖片預覽')} onClose={() => setZoomImage(null)} wide>
           <div className="guide-lightbox">
-            <img src={zoomImage.src} alt={zoomImage.alt} />
+            <img src={publicAssetUrl(zoomImage.src)} alt={zoomImage.alt} />
           </div>
         </Modal>
       )}

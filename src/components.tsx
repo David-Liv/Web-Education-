@@ -1,3 +1,4 @@
+import { startAudioRecording, type AudioRecordingSession } from './platform/audio-recorder';
 import { ui, useInterfaceLanguage } from "./i18n";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
@@ -128,13 +129,15 @@ export function MediaInput({ onAttached, allowImage = true }: {
     useInterfaceLanguage();
     const { mutate, toast, refreshStudent } = useApp();
     const input = useRef<HTMLInputElement>(null);
-    const recorder = useRef<MediaRecorder | null>(null);
-    const stream = useRef<MediaStream | null>(null);
-    const recordingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const recorder = useRef<AudioRecordingSession | null>(null);
+    const recordingTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const [recording, setRecording] = useState(false);
     const [busy, setBusy] = useState(false);
-    useEffect(() => () => { if (recordingTimeout.current)
-        clearTimeout(recordingTimeout.current); recorder.current?.state === 'recording' && recorder.current.stop(); stream.current?.getTracks().forEach(t => t.stop()); }, []);
+    useEffect(() => () => {
+        clearTimeout(recordingTimeout.current);
+        recorder.current?.cancel();
+        recorder.current = null;
+    }, []);
     const attach = async (file: Blob, name: string) => { setBusy(true); try {
         if (!file.type.startsWith('image/') && !file.type.startsWith('audio/'))
             throw new Error('請選擇圖片或錄音檔案');
@@ -152,29 +155,40 @@ export function MediaInput({ onAttached, allowImage = true }: {
     finally {
         setBusy(false);
     } };
-    const record = async () => { if (recording) {
-        recorder.current?.stop();
-        return;
-    } try {
-        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined')
-            throw new Error('此瀏覽器未能錄音；你可以改為輸入文字，或上傳音訊檔案。');
-        stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const chunks: Blob[] = [];
-        const mime = ['audio/webm', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type));
-        const r = new MediaRecorder(stream.current, mime ? { mimeType: mime } : undefined);
-        recorder.current = r;
-        r.ondataavailable = e => { if (e.data.size)
-            chunks.push(e.data); };
-        r.onstop = () => { if (recordingTimeout.current)
-            clearTimeout(recordingTimeout.current); setRecording(false); stream.current?.getTracks().forEach(t => t.stop()); if (chunks.length)
-            void attach(new Blob(chunks, { type: r.mimeType }), `口語錄音.${r.mimeType.includes('mp4') ? 'm4a' : 'webm'}`); };
-        r.start();
-        setRecording(true);
-        recordingTimeout.current = setTimeout(() => r.state === 'recording' && r.stop(), 120000);
-    }
-    catch (e) {
-        toast((e as Error).name === 'NotAllowedError' ? '麥克風權限未開啟；可在瀏覽器設定允許，或改用文字與上傳音訊。' : (e as Error).message, 'error');
-    } };
+    const finishRecording = async (session: AudioRecordingSession) => {
+        clearTimeout(recordingTimeout.current);
+        setRecording(false);
+        setBusy(true);
+        try {
+            const blob = await session.stop();
+            if (recorder.current === session && blob.size) {
+                const extension = (blob.type || session.mimeType).includes('mp4') ? 'm4a' : 'webm';
+                await attach(blob, `口語錄音.${extension}`);
+            }
+        } catch (error) {
+            if (recorder.current === session) toast((error as Error).message, 'error');
+        } finally {
+            recorder.current = null;
+            setBusy(false);
+        }
+    };
+    const record = async () => {
+        if (recorder.current) return finishRecording(recorder.current);
+        setBusy(true);
+        try {
+            const session = await startAudioRecording({ preferredMimeTypes: ['audio/webm', 'audio/mp4'] });
+            // A permission prompt can resolve after the input has unmounted.
+            if (!input.current) return session.cancel();
+            recorder.current = session;
+            setRecording(true);
+            // Collect and attach the result at the limit, just like a manual stop.
+            recordingTimeout.current = setTimeout(() => void finishRecording(session), 120000);
+        } catch (e) {
+            toast((e as Error).name === 'NotAllowedError' ? '麥克風權限未開啟；可在瀏覽器設定允許，或改用文字與上傳音訊。' : (e as Error).message, 'error');
+        } finally {
+            setBusy(false);
+        }
+    };
     return <div className="media-input"><input type="file" ref={input} hidden accept={allowImage ? 'image/png,image/jpeg,image/webp,audio/*' : 'audio/*'} onChange={e => { const file = e.target.files?.[0]; if (file)
         void attach(file, file.name); e.target.value = ''; }}/><button type="button" className="icon-btn" disabled={busy} aria-label={allowImage ? ui("上傳圖片或錄音") : ui("上傳錄音")} title={ui("上傳附件")} onClick={() => input.current?.click()}><Icon name="upload" size={18}/></button><button type="button" className={`icon-btn ${recording ? 'recording' : ''}`} disabled={busy} aria-label={recording ? ui("停止錄音") : ui("開始錄音")} title={recording ? ui("停止錄音") : ui("錄製口語（最長兩分鐘）")} onClick={() => void record()}><Icon name={recording ? 'square' : 'mic'} size={18}/></button>{recording && <span className="record-label">{ui("錄音中 · 按方塊停止")}</span>}{busy && <span className="small muted">{ui("儲存中…")}</span>}</div>;
 }

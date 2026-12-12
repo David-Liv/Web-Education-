@@ -1,3 +1,4 @@
+import { copyText } from './platform/environment';
 import {
   createContext,
   useCallback,
@@ -324,20 +325,18 @@ export function CalculatorProvider({ children }: { children: ReactNode }) {
       toast(isNumericOnly ? '已填入數值結果到作答框' : '已將算式與結果填入作答框');
       return;
     }
-    void navigator.clipboard?.writeText(fullLine).then(
-      () => toast('未選中作答框，已複製算式與結果'),
-      () => toast('請先點選一個數學作答框', 'error'),
-    );
+    void copyText(fullLine).then(ok => ok
+      ? toast('未選中作答框，已複製算式與結果')
+      : toast('請先點選一個數學作答框', 'error'));
   }, [state.lastTranscript, toast]);
 
   const handleCopyAnswer = useCallback(() => {
     const rec = state.lastTranscript;
     const val = rec?.copyAnswer ?? state.displayResult;
     if (!val) return;
-    void navigator.clipboard?.writeText(val).then(
-      () => toast(ui('已複製答案：{0}', [val])),
-      () => toast('瀏覽器未允許存取剪貼簿', 'error'),
-    );
+    void copyText(val).then(ok => ok
+      ? toast(ui('已複製答案：{0}', [val]))
+      : toast('瀏覽器未允許存取剪貼簿', 'error'));
   }, [state.lastTranscript, state.displayResult, toast]);
 
   const handleLoadPreset = useCallback(

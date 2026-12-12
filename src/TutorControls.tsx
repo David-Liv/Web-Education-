@@ -1,3 +1,4 @@
+import { openExternalUrl } from './platform/environment';
 import { useEffect, useState } from 'react';
 import { TUTORS, tutorName, tutorOptionSupported } from './tutors';
 import type { LessonDocument, PublicTutorOption, TutorId } from './tutors';
@@ -44,7 +45,7 @@ export function TutorPicker({
     const url = option.partnerTutor?.externalUrl;
     if (!url) return;
     void api(`/tutors/${encodeURIComponent(option.id)}/link-click`, 'POST', {}).catch(() => {});
-    window.open(url, '_blank', 'noopener,noreferrer');
+    await openExternalUrl(url);
   }
 
   return (
