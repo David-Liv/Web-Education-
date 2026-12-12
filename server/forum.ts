@@ -336,25 +336,31 @@ export class ForumService {
     viewer: Identity | null,
     options: { boardId?: string; flair?: string; sort?: ForumSort; q?: string } = {},
   ): Promise<ForumPostSummary[]> {
-    const clauses = ["status='active'"];
-    const params: any[] = [];
-    if (!viewer) clauses.push("visibility='public'");
+    const sort: ForumSort = options.sort === 'new' || options.sort === 'top' ? options.sort : 'hot';
+    const clauses = ["p.status='active'"];
+    const params: string[] = [];
+    if (!viewer) clauses.push("p.visibility='public'");
     if (options.boardId && options.boardId !== 'all') {
-      clauses.push('board_id=?');
+      clauses.push('p.board_id=?');
       params.push(options.boardId);
     }
     if (options.flair && options.flair !== 'all' && Object.hasOwn(FORUM_FLAIR_META, options.flair)) {
-      clauses.push('flair=?');
+      clauses.push('p.flair=?');
       params.push(options.flair);
     }
     const search = String(options.q ?? '').trim().toLowerCase();
     if (search) {
-      clauses.push('(LOWER(title) LIKE ? OR LOWER(body) LIKE ?)');
+      clauses.push('(LOWER(p.title) LIKE ? OR LOWER(p.body) LIKE ?)');
       const pat = `%${search.slice(0, 80)}%`;
       params.push(pat, pat);
     }
+    const join = sort === 'hot' ? 'LEFT JOIN forum_post_boosts b ON b.post_id = p.id AND b.boosted_until > ?' : '';
+    if (sort === 'hot') params.unshift(new Date().toISOString());
+    const priority = sort === 'top' ? 'p.upvote_count DESC, '
+      : sort === 'hot' ? '(CASE WHEN b.post_id IS NOT NULL THEN 1 ELSE 0 END) DESC, ' : '';
     const rows = await this.store.db.prepare(
-      `SELECT * FROM forum_posts WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC LIMIT 120`,
+      `SELECT p.* FROM forum_posts p ${join} WHERE ${clauses.join(' AND ')}
+       ORDER BY p.pinned DESC, ${priority}p.created_at DESC LIMIT 120`,
     ).all(...params);
     const authorIds = rows.filter(r => !Number(r.is_official) && !Number(r.is_anonymous) && r.author_id).map(r => String(r.author_id));
     const postIds = rows.map(r => String(r.id));
@@ -372,7 +378,6 @@ export class ForumService {
         boostsMap.get(String(r.id)) ?? null,
       ),
     );
-    const sort: ForumSort = options.sort === 'new' || options.sort === 'top' ? options.sort : 'hot';
     summaries.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       if (sort === 'new') return b.createdAt.localeCompare(a.createdAt);

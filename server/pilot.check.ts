@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { chunkRowsForBatchInsert } from './cloud-data.ts';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { resolve, join, sep } from 'node:path';
 import { Store, passwordHash, passwordMatches } from './store.ts';
@@ -35,6 +38,111 @@ test.before(async()=>{
   reviewer=(await call('/auth/login','','POST',{username:'reviewer',password})).cookie;
 });
 test.after(async()=>{await app.close()});
+
+test('v7 upgrades a legacy SQLite database and backfills only submitted pending marks once', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'hokse-v7-'));
+  const path = join(folder, 'legacy.sqlite');
+  try {
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec(`CREATE TABLE migrations(version INTEGER PRIMARY KEY);
+        INSERT INTO migrations VALUES(6);
+        CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL,password TEXT NOT NULL);
+        CREATE TABLE students(user_id TEXT PRIMARY KEY REFERENCES users(id),revision INTEGER NOT NULL,body TEXT NOT NULL);`);
+      const pending = { state: 'pending' };
+      const body = JSON.stringify({ ...newState('Legacy'), quizzes: [
+        { submittedAt: '2026-10-01', results: [pending, { state: 'graded' }, pending] },
+        { submittedAt: '2026-10-02', results: [pending] }, { results: [pending] }, { submittedAt: '2026-10-03' },
+      ] });
+      const insertUser = legacy.prepare('INSERT INTO users VALUES(?,?,?,?,?)');
+      const insertStudent = legacy.prepare('INSERT INTO students VALUES(?,?,?)');
+      legacy.exec('BEGIN');
+      const empty = JSON.stringify(newState('Empty'));
+      for (let i = 0; i < 100; i++) {
+        const id = 'empty-' + i;
+        insertUser.run(id, id, 'Empty', 'student', 'unused');
+        insertStudent.run(id, 0, empty);
+      }
+      insertUser.run('old', 'legacy', 'Legacy', 'student', 'unused');
+      insertStudent.run('old', 0, body);
+      legacy.exec('COMMIT');
+    } finally { legacy.close(); }
+    for (const first of [true, false]) {
+      const store = new Store(path);
+      const original = store.db.prepare;
+      let scans = 0;
+      store.db.prepare = function(sql) {
+        if (/SELECT .*body FROM students/i.test(sql)) scans++;
+        return original.call(this, sql);
+      };
+      try {
+        await store.ready;
+        assert.equal(scans, first ? 2 : 0);
+        const column = (await store.db.prepare('PRAGMA table_info(students)').all()).find(c => c.name === 'pending_grade_count');
+        assert.equal(column?.notnull, 1);
+        assert.equal(column?.dflt_value, '0');
+        assert.equal((await store.db.prepare('SELECT pending_grade_count FROM students WHERE user_id=?').get('old'))?.pending_grade_count, 3);
+        assert.equal((await store.db.prepare('SELECT count(*) AS n FROM students WHERE pending_grade_count=0').get())?.n, 100);
+        assert.equal((await store.db.prepare('SELECT count(*) AS n FROM migrations WHERE version=7').get())?.n, 1);
+      } finally { await store.close(); }
+    }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('session pruning runs once for two logins and all five query indexes exist', async () => {
+  const store = new Store(':memory:', {
+    databaseUrl: process.env.HOKSE_CHECK_DATABASE_URL, encryptionKey: process.env.HOKSE_CHECK_ENCRYPTION_KEY,
+  });
+  try {
+    await store.ready;
+    const db = store.db;
+    const indexes = await db.prepare(db.kind === 'postgres'
+      ? "SELECT indexname AS name FROM pg_indexes WHERE schemaname='hokse'"
+      : "SELECT name FROM sqlite_master WHERE type='index'").all();
+    for (const name of ['sessions_expires','files_user','previews_user','forum_posts_active_top','students_pending_grade']) {
+      assert.ok(indexes.some(index => index.name === name), name);
+    }
+    const user = await store.createUserWithHash('session-' + crypto.randomUUID(), 'unused', 'Session fixture', 'student');
+    const original = db.prepare;
+    let deletes = 0;
+    db.prepare = function(sql) {
+      if (/DELETE FROM sessions WHERE expires\s*<\s*\?/i.test(sql)) deletes++;
+      return original.call(this, sql);
+    };
+    const token = await store.session(user);
+    assert.equal(deletes, 1);
+    await db.prepare('UPDATE sessions SET expires=0 WHERE user_id=?').run(user.id);
+    const second = await store.session(user);
+    assert.equal(deletes, 1);
+    assert.equal(await store.identity(token), null);
+    assert.equal((await store.identity(second))?.id, user.id);
+  } finally { await store.close(); }
+});
+
+test('cloud restore batches cap rows, binary bytes and derive student counts without changing archive rows', () => {
+  const rows = Array.from({ length: 201 }, (_, i) => [i]);
+  const batches = [...chunkRowsForBatchInsert('migrations', rows)];
+  assert.deepEqual(batches.map(b => b.rows.length), [100, 100, 1]);
+  assert.deepEqual(batches.flatMap(b => b.rows), rows);
+  assert.deepEqual([...chunkRowsForBatchInsert('users', [])], []);
+  const student = ['u', 0, JSON.stringify({ quizzes: [{ submittedAt: 'now', results: [{ state: 'pending' }] }] })];
+  assert.deepEqual([...chunkRowsForBatchInsert('students', [student])][0].rows, [[...student, 1]]);
+  assert.equal(student.length, 3);
+  const limit = 4 * 1024 * 1024;
+  const half = Buffer.alloc(limit / 2).toString('base64');
+  for (const table of ['files', 'forum_images'] as const) {
+    const row = (data: string) => table === 'files' ? ['f','u','name','type',data] : ['i','u',null,'type',0,data,'now'];
+    const sizes = (data: string[]) => [...chunkRowsForBatchInsert(table, data.map(row))].map(batch => batch.rows.length);
+    assert.deepEqual(sizes(Array(21).fill('YQ==')), [10, 10, 1]);
+    assert.deepEqual(sizes([half, half, 'YQ==']), [2, 1]);
+    assert.deepEqual(sizes([half, 'YQ==', half]), [2, 1]);
+    const big = Buffer.alloc(limit + 1, 17);
+    const [batch] = chunkRowsForBatchInsert(table, [row(big.toString('base64'))]);
+    const first = batch.rows[0][table === 'files' ? 4 : 5];
+    assert.ok(Buffer.isBuffer(first) && first.length === limit);
+    assert.deepEqual(Buffer.concat([first, batch.tail!]), big);
+  }
+});
 
 test('pack reads are scoped to the requested route', async t => {
   const { cookie } = await student();
@@ -207,6 +315,55 @@ test('draft bank refuses formal quizzes and needs two actual review identities p
   }
   assert.equal((await app.store.latestPacks()).length,2);
 });
+test('grading list and attachment filter on pending_grade_count and drain after manual review', async () => {
+  const { cookie, id } = await student();
+  const db = app.store.db;
+  for (let i = 0; i < 2; i++) {
+    const other = await app.store.createUserWithHash('empty-' + crypto.randomUUID(), 'unused', 'No pending grades', 'student');
+    assert.equal((await db.prepare('SELECT pending_grade_count FROM students WHERE user_id=?').get(other.id))?.pending_grade_count, 0);
+  }
+  const q = await quiz(cookie), answers = await answersFor(q);
+  const bytes = Buffer.from([0x89,0x50,0x4e,0x47,1,2,3]);
+  const upload = await fetch(base + '/api/v1/attachments/upload', {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'image/png', 'X-Hokse-Client': '1', 'X-File-Name': 'mark.png' }, body: bytes,
+  });
+  assert.equal(upload.status, 201);
+  const file = await upload.json();
+  for (const answer of Object.values(answers)) Object.assign(answer, { attachmentId: file.id });
+  const submitted = await call(`/quizzes/${q.quiz.id}/submit`, cookie, 'POST', { answers });
+  assert.equal(submitted.status, 200);
+  const count = async () => (await db.prepare('SELECT pending_grade_count FROM students WHERE user_id=?').get(id))?.pending_grade_count;
+  const pending = await count();
+  assert.ok(pending > 0);
+  const original = db.prepare;
+  const reads: string[] = [];
+  db.prepare = function(sql) {
+    if (/SELECT .*body.* FROM students\b/i.test(sql)) reads.push(sql);
+    return original.call(this, sql);
+  };
+  const attachment = () => fetch(base + '/api/v1/admin/grading/attachments/' + file.id, { headers: { Cookie: reviewer } });
+  try {
+    const list = await call('/admin/grading', reviewer);
+    assert.equal(list.status, 200);
+    assert.equal(list.data.length, pending);
+    const response = await attachment();
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    assert.equal(reads.length, 2);
+    assert.match(reads[0], /WHERE s\.pending_grade_count\s*>\s*0/i);
+    assert.match(reads[1], /WHERE pending_grade_count\s*>\s*0/i);
+    for (const item of list.data) {
+      assert.equal(item.userId, id);
+      const grade = { userId: id, quizId: item.quizId, questionId: item.question.id, awarded: item.question.marks,
+        criticalPassed: true, feedback: '測試用人工批改回執，並非實際審校' };
+      assert.equal((await call('/admin/grading', reviewer, 'POST', grade)).status, 200);
+    }
+    assert.equal(await count(), 0);
+    assert.deepEqual((await call('/admin/grading', reviewer)).data, []);
+    assert.equal((await attachment()).status, 404);
+  } finally { db.prepare = original; }
+});
+
 test('formal quiz protects newer answers from out-of-order saves', async () => {
   const { cookie } = await student(), session = await quiz(cookie);
   const path = '/quizzes/' + session.quiz.id, id = session.questions[0].id;

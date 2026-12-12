@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { createPilot } from './app.ts';
 import { Billing } from './billing.ts';
+import { Store } from './store.ts';
 
 // Minimal valid 1x1 PNG (67 bytes)
 const TINY_PNG = Buffer.from(
@@ -468,6 +469,46 @@ test('concurrent anonymous replies and toggles keep numbering and totals consist
     assert.equal(Number(row?.upvote_count), 0);
   } finally {
     await f.close();
+  }
+});
+
+test('new, top and hot keep older priority posts ahead of 125 newer posts before LIMIT 120', async () => {
+  const store = new Store(':memory:', {
+    databaseUrl: process.env.HOKSE_CHECK_DATABASE_URL, encryptionKey: process.env.HOKSE_CHECK_ENCRYPTION_KEY,
+  });
+  const rollback = new Error('discard ranking fixture');
+  try {
+    await store.ready;
+    await assert.rejects(store.transaction(async () => {
+      const key = crypto.randomUUID();
+      const author = await store.createUserWithHash('rank-' + key, 'unused', 'Ranking fixture', 'student');
+      const forum = new ForumService(store);
+      const baseTime = Date.now() - 3600_000;
+      const posts = Array.from({ length: 128 }, (_, i) => {
+        const time = new Date(baseTime + i * 1000).toISOString();
+        return [key + '-' + i, author.id, key, i === 0 ? 1 : 0, i === 1 ? 99 : 0, time, time];
+      });
+      const tuple = "(?,'lounge',?,'public','chat',?,'ranking fixture','[]',?,'active',?,?,?)";
+      await store.db.prepare(`INSERT INTO forum_posts
+        (id,board_id,author_id,visibility,flair,title,body,image_ids,pinned,status,upvote_count,created_at,updated_at)
+        VALUES ${posts.map(() => tuple).join(',')}`).run(...posts.flat());
+      await store.db.prepare('INSERT INTO forum_post_boosts (post_id,boosted_until) VALUES (?,?)')
+        .run(key + '-2', new Date(Date.now() + 48 * 3600_000).toISOString());
+      for (const sort of ['new', 'top', 'hot'] as const) {
+        const feed = await forum.listPosts(null, { boardId: 'lounge', flair: 'chat', q: key, sort });
+        assert.equal(feed.length, 120);
+        assert.equal(feed[0].id, key + '-0');
+        if (sort === 'new') assert.equal(feed[1].id, key + '-127');
+        if (sort === 'top') assert.ok(feed.some(post => post.id === key + '-1'));
+        if (sort === 'hot') {
+          assert.equal(feed[1].id, key + '-2');
+          assert.equal(feed[1].boosted, true);
+        }
+      }
+      throw rollback;
+    }), error => error === rollback);
+  } finally {
+    await store.close();
   }
 });
 

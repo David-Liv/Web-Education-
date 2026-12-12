@@ -45,7 +45,13 @@ export async function passwordMatches(password:string,hash:string):Promise<boole
   return timingSafeEqual(key,Buffer.from(value,'hex'));
 }
 export function newState(name:string):StudentState{return {version:2,revision:0,profile:{name,year:2028,teachingLanguage:'zh-HK',subjects:['chi','eng','maths','chem','csd'],mathModule:'none',chemistryElectives:[],grades:{},targetGrades:{},gradeSource:'尚未提供整科成績',primaryProgramme:null,backupProgrammes:[],dailyMinutes:[30,30,30,30,30,60,60],availability:['18:00','18:00','18:00','18:00','18:00','10:00','10:00'],reviewPercent:20,date:hkToday(),demo:false},events:[],evidence:[],reviews:[],reviewSessions:[],tasks:[],weeks:[],chats:[],quizzes:[],wrong:[],notes:[],bookmarks:[],resourceClicks:{},attachments:[],notificationsRead:false,assists:[],errors:[],cycles:[],appliedPreviews:[]}}
+export function countPendingManualGrades(state: StudentState): number {
+  return state.quizzes.reduce((total, quiz) =>
+    total + (quiz.submittedAt ? (quiz.results ?? []).filter(mark => mark.state === 'pending').length : 0), 0);
+}
+
 export class Store {
+  private lastSessionPrune = 0;
   db:StorageDatabase;key:Buffer;ready:Promise<void>;
   constructor(path:string,options:{databaseUrl?:string;encryptionKey?:string}={}){
     if(options.databaseUrl){
@@ -65,7 +71,7 @@ export class Store {
     await this.db.exec(`CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY); INSERT INTO migrations VALUES(1) ON CONFLICT DO NOTHING;
       CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL,password TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),expires BIGINT NOT NULL);
-      CREATE TABLE IF NOT EXISTS students(user_id TEXT PRIMARY KEY REFERENCES users(id),revision INTEGER NOT NULL,body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS students(user_id TEXT PRIMARY KEY REFERENCES users(id),revision INTEGER NOT NULL,body TEXT NOT NULL,pending_grade_count INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS packs(id TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(id,version));
       CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),name TEXT,type TEXT,data ${this.db.kind==='postgres'?'BYTEA':'BLOB'} NOT NULL);
@@ -107,6 +113,38 @@ export class Store {
       INSERT INTO migrations VALUES(5) ON CONFLICT DO NOTHING;`);
     await this.db.exec(`CREATE TABLE IF NOT EXISTS forum_post_boosts(post_id TEXT PRIMARY KEY REFERENCES forum_posts(id),boosted_until TEXT NOT NULL);
       INSERT INTO migrations VALUES(6) ON CONFLICT DO NOTHING;`);
+    await this.transaction(async () => {
+      await acquirePgAdvisoryLock(this.db, PG_LOCKS.MIGRATIONS);
+      if (this.db.kind === 'postgres') {
+        await this.db.exec('ALTER TABLE students ADD COLUMN IF NOT EXISTS pending_grade_count INTEGER NOT NULL DEFAULT 0');
+      } else {
+        const fields = await this.db.prepare('PRAGMA table_info(students)').all();
+        if (!fields.some(field => field.name === 'pending_grade_count')) {
+          await this.db.exec('ALTER TABLE students ADD COLUMN pending_grade_count INTEGER NOT NULL DEFAULT 0');
+        }
+      }
+      await this.db.exec(`
+        CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+        CREATE INDEX IF NOT EXISTS files_user ON files(user_id);
+        CREATE INDEX IF NOT EXISTS previews_user ON previews(user_id);
+        CREATE INDEX IF NOT EXISTS forum_posts_active_top ON forum_posts(status, pinned, upvote_count, created_at);
+        CREATE INDEX IF NOT EXISTS students_pending_grade ON students(pending_grade_count);`);
+      if (await this.db.prepare('SELECT 1 FROM migrations WHERE version=7').get()) return;
+      const update = this.db.prepare('UPDATE students SET pending_grade_count=? WHERE user_id=?');
+      let after: string | undefined;
+      for (;;) {
+        const rows = await this.db.prepare(
+          `SELECT user_id,pending_grade_count,body FROM students ${after === undefined ? '' : 'WHERE user_id>?'} ORDER BY user_id LIMIT 100`,
+        ).all(...(after === undefined ? [] : [after]));
+        for (const row of rows) {
+          const count = countPendingManualGrades(JSON.parse(row.body));
+          if (count !== row.pending_grade_count) await update.run(count, row.user_id);
+        }
+        if (rows.length < 100) break;
+        after = rows[rows.length - 1].user_id;
+      }
+      await this.db.exec('INSERT INTO migrations VALUES(7) ON CONFLICT DO NOTHING');
+    });
     if(this.db.kind==='postgres'){
       const protectedTables='billing_accounts,credit_operations,billing_orders,billing_audit,ai_usage_logs,forum_profiles,forum_posts,forum_post_boosts,forum_images,forum_comments,forum_reactions,forum_poll_votes,forum_reports,forum_notifications,partner_tutors,teaching_playbooks,playbook_sandbox_runs,user_consents,playbook_events,tutor_export_audit,partner_accounts';
       await this.db.exec(protectedTables.split(',').map(t=>`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`).join(' ')+` REVOKE ALL ON ${protectedTables} FROM PUBLIC;`);
@@ -136,7 +174,7 @@ export class Store {
       if(firstUserOnly)await acquirePgAdvisoryLock(this.db, PG_LOCKS.FIRST_USER);
       if(firstUserOnly&&await this.userCount()!==0)throw new Error('已有帳戶，拒絕重新初始化或覆寫管理員。');
       await this.db.prepare('INSERT INTO users VALUES(?,?,?,?,?)').run(id,username.toLowerCase(),name,role,hash);
-      await this.db.prepare('INSERT INTO students VALUES(?,?,?)').run(id,0,JSON.stringify(newState(name)));
+      await this.db.prepare('INSERT INTO students (user_id,revision,body,pending_grade_count) VALUES(?,?,?,0)').run(id,0,JSON.stringify(newState(name)));
       return {id,username:username.toLowerCase(),name,role};
     });
   }
@@ -145,11 +183,29 @@ export class Store {
     if(!row||!await passwordMatches(password,row.password))return null;
     return {id:row.id,username:row.username,name:row.name,role:row.role};
   }
-  async session(user:Identity){const token=randomBytes(32).toString('hex');await this.db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());await this.db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),user.id,Date.now()+7*86400000);return token}
+  async session(user: Identity) {
+    const token = randomBytes(32).toString('hex');
+    const now = Date.now();
+    if (now - this.lastSessionPrune >= 5 * 60_000) {
+      this.lastSessionPrune = now;
+      await this.db.prepare('DELETE FROM sessions WHERE expires<?').run(now);
+    }
+    await this.db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),user.id,now+7*86400000);
+    return token;
+  }
   async identity(token:string):Promise<Identity|null>{const row=await this.db.prepare('SELECT u.id,u.username,u.name,u.role FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires>?').get(digest(token),Date.now());return row as Identity??null}
   async logout(token:string){await this.db.prepare('DELETE FROM sessions WHERE token=?').run(digest(token))}
   async state(userId:string):Promise<StudentState>{const lock=this.db.kind==='postgres'&&this.db.inTransaction()?' FOR UPDATE':'';const row=await this.db.prepare('SELECT body FROM students WHERE user_id=?'+lock).get(userId);if(!row)throw new Error('Student missing');const data=JSON.parse(row.body);data.profile.date=hkToday();return data}
-  async save(userId:string,state:StudentState):Promise<void>{if(!this.db.inTransaction())return this.transaction(()=>this.save(userId,state));state.weeks=buildWeekGoals(state.tasks,state.profile.date);const expected=state.revision,next=expected+1;const result=await this.db.prepare('UPDATE students SET body=?,revision=? WHERE user_id=? AND revision=?').run(JSON.stringify({...state,revision:next}),next,userId,expected);if(result.changes!==1)throw Object.assign(new Error('資料版本衝突，請重新載入'),{status:409,code:'STALE_STATE'});await checkpointUsage(this,userId);state.revision=next}
+  async save(userId: string, state: StudentState): Promise<void> {
+    if (!this.db.inTransaction()) return this.transaction(() => this.save(userId, state));
+    state.weeks = buildWeekGoals(state.tasks, state.profile.date);
+    const expected = state.revision, next = expected + 1;
+    const result = await this.db.prepare('UPDATE students SET body=?,revision=?,pending_grade_count=? WHERE user_id=? AND revision=?')
+      .run(JSON.stringify({...state,revision:next}), next, countPendingManualGrades(state), userId, expected);
+    if (result.changes !== 1) throw Object.assign(new Error('資料版本衝突，請重新載入'), {status:409,code:'STALE_STATE'});
+    await checkpointUsage(this,userId);
+    state.revision = next;
+  }
   async packs(publishedOnly=false):Promise<ContentPack[]>{const rows=await this.db.prepare('SELECT body FROM packs ORDER BY id,version DESC').all();return rows.map(r=>JSON.parse(r.body) as ContentPack).filter(p=>!publishedOnly||p.status==='published')}
   async latestPacks(publishedOnly=true){const seen=new Set<string>();return (await this.packs(publishedOnly)).filter(p=>{if(seen.has(p.id))return false;seen.add(p.id);return true})}
   async putPack(pack:ContentPack){await this.db.prepare('INSERT INTO packs VALUES(?,?,?) ON CONFLICT(id,version) DO UPDATE SET body=excluded.body').run(pack.id,pack.version,JSON.stringify(pack))}

@@ -186,7 +186,26 @@ export function createPilot(options:Options={}){
       if(path==='/admin/content'&&method==='GET'){role(['developer','reviewer']);send((await store.packs()));return}
       if(path==='/admin/grading'){
         role(['developer','reviewer']);
-        if(method==='GET'){const rows=(await store.db.prepare('SELECT s.body,u.id,u.name FROM students s JOIN users u ON s.user_id=u.id').all()) as any[];const pending=rows.flatMap(row=>{const data:StudentState=JSON.parse(row.body);return data.quizzes.filter(q=>q.submittedAt).flatMap(q=>(q.results??[]).filter(m=>m.state==='pending').map(m=>({userId:row.id,studentName:row.name,quizId:q.id,question:q.snapshot.find(x=>x.id===m.questionId),answer:q.answers[m.questionId],attachmentUrl:q.answers[m.questionId]?.attachmentId?`/api/v1/admin/grading/attachments/${q.answers[m.questionId].attachmentId}`:undefined})))});send(pending);return}
+        if (method === 'GET') {
+          const rows = await store.db.prepare(
+            'SELECT s.body,u.id,u.name FROM students s JOIN users u ON s.user_id=u.id WHERE s.pending_grade_count>0',
+          ).all();
+          const pending = rows.flatMap(row => {
+            const data: StudentState = JSON.parse(row.body);
+            return data.quizzes.filter(q => q.submittedAt).flatMap(q =>
+              (q.results ?? []).filter(m => m.state === 'pending').map(m => {
+                const answer = q.answers[m.questionId];
+                return {
+                  userId: row.id, studentName: row.name, quizId: q.id,
+                  question: q.snapshot.find(x => x.id === m.questionId), answer,
+                  attachmentUrl: answer?.attachmentId ? `/api/v1/admin/grading/attachments/${answer.attachmentId}` : undefined,
+                };
+              }),
+            );
+          });
+          send(pending);
+          return;
+        }
         if (method === 'POST') {
           const packs = await getPacks();
           send(await mutateStudentState(store, input.userId, data => {
@@ -228,7 +247,22 @@ export function createPilot(options:Options={}){
           return;
         }
       }
-      if(path.startsWith('/admin/grading/attachments/')&&method==='GET'){role(['developer','reviewer']);const id=path.split('/').at(-1)!;const rows=(await store.db.prepare('SELECT body FROM students').all()) as any[];if(!rows.some(r=>(JSON.parse(r.body) as StudentState).quizzes.some(q=>q.submittedAt&&q.results?.some(m=>m.state==='pending'&&q.answers[m.questionId]?.attachmentId===id))))reject('此附件不屬於待批改作答',404);const file=(await store.db.prepare('SELECT * FROM files WHERE id=?').get(id)) as any;if(!file)reject('附件不存在',404);res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'});res.end(file.data);return}
+      if (path.startsWith('/admin/grading/attachments/') && method === 'GET') {
+        role(['developer','reviewer']);
+        const id = path.split('/').at(-1)!;
+        const rows = await store.db.prepare('SELECT body FROM students WHERE pending_grade_count>0').all();
+        const pending = rows.some(row => (JSON.parse(row.body) as StudentState).quizzes.some(q =>
+          q.submittedAt && q.results?.some(m => m.state === 'pending' && q.answers[m.questionId]?.attachmentId === id),
+        ));
+        if (!pending) reject('此附件不屬於待批改作答',404);
+        const file = await store.db.prepare('SELECT * FROM files WHERE id=?').get(id) ?? reject('附件不存在',404);
+        res.writeHead(200, {
+          'Content-Type': file.type, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+        });
+        res.end(file.data);
+        return;
+      }
       if(path==='/admin/content/import'&&method==='POST'){
         role(['developer','reviewer']);let pack:ContentPack;
         try{pack=input.csv?packFromCSV(input.csv,input.metadata):structuredClone(input.pack);if(!pack)reject('缺少內容包');pack.status='draft';pack.reviews=[];pack.professionalVerified=false;delete pack.publishedAt;const errors=validatePack(pack);if(errors.length){send({valid:false,errors});return}}catch(e){reject(`匯入格式無效：${(e as Error).message}`)}

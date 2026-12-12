@@ -1,8 +1,11 @@
-import { gzipSync, gunzipSync } from 'node:zlib';
-import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { createGzip, gunzipSync } from 'node:zlib';
+import { createWriteStream, readFileSync, mkdirSync } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { Store } from './store.ts';
+import { countPendingManualGrades, type Store } from './store.ts';
 
 const columns={
   migrations:['version'],users:['id','username','name','role','password'],
@@ -34,20 +37,88 @@ interface Archive {format:'hokse-cloud-v1'|'hokse-cloud-v2'|'hokse-cloud-v3'|'ho
 const fingerprint=(store:Store)=>createHash('sha256').update(store.key).digest('hex');
 const isBinaryColumn=(table:Table,column:string)=>(table==='files'||table==='forum_images')&&column==='data';
 
+async function* archiveJson(store: Store, counts: Record<string, number>) {
+  const createdAt = new Date().toISOString();
+  yield `{"format":"hokse-cloud-v5","createdAt":"${createdAt}","keyFingerprint":"${fingerprint(store)}","tables":{`;
+  let separator = '';
+  for (const table of Object.keys(columns) as Table[]) {
+    yield `${separator}"${table}":[`;
+    separator = ',';
+    counts[table] = 0;
+    // A server-side cursor keeps large tables out of the pg client's result buffer.
+    await store.db.exec(`DECLARE backup_rows NO SCROLL CURSOR FOR SELECT ${columns[table].join(',')} FROM ${table}`);
+    const limit = table === 'files' || table === 'forum_images' ? 1 : 100;
+    const fetch = store.db.prepare(`FETCH FORWARD ${limit} FROM backup_rows`);
+    for (;;) {
+      const rows = await fetch.all();
+      for (const row of rows) {
+        const values = columns[table].map(column =>
+          isBinaryColumn(table, column) ? row[column].toString('base64') : row[column]);
+        yield (counts[table]++ ? ',' : '') + JSON.stringify(values);
+      }
+      if (rows.length < limit) break;
+    }
+    await store.db.exec('CLOSE backup_rows');
+    yield ']';
+  }
+  yield '}}';
+}
+
 export async function exportCloud(store:Store,destination:string){
   if(store.db.kind!=='postgres')throw new Error('此命令只適用於 PostgreSQL。');
-  const archive=await store.transaction(async()=>{
-    await store.db.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const tables={} as Archive['tables'];
-    for(const table of Object.keys(columns) as Table[]){
-      const rows=await store.db.prepare(`SELECT ${columns[table].join(',')} FROM ${table}`).all();
-      tables[table]=rows.map(row=>columns[table].map(column=>isBinaryColumn(table,column)?Buffer.from(row[column]).toString('base64'):row[column]));
-    }
-    return {format:'hokse-cloud-v5' as const,createdAt:new Date().toISOString(),keyFingerprint:fingerprint(store),tables};
-  });
   mkdirSync(dirname(destination),{recursive:true});
-  writeFileSync(destination,gzipSync(JSON.stringify(archive)),{flag:'wx',mode:0o600});
-  return Object.fromEntries(Object.entries(archive.tables).map(([table,rows])=>[table,rows.length]));
+  const counts: Record<string, number> = {};
+  const output = createWriteStream(destination, { flags: 'wx', mode: 0o600 });
+  await once(output, 'open'); // Only remove a destination we successfully created.
+  try {
+    await store.transaction(async () => {
+      await store.db.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await pipeline(archiveJson(store, counts), createGzip(), output);
+    });
+    return counts;
+  } catch (error) {
+    if (!output.closed) {
+      const closed = once(output, 'close');
+      output.destroy();
+      await closed.catch(() => {});
+    }
+    await unlink(destination).catch(() => {});
+    throw error;
+  }
+}
+
+const binaryLimit = 4 * 1024 * 1024;
+interface InsertBatch { rows: unknown[][]; tail?: Buffer }
+
+export function* chunkRowsForBatchInsert(table: Table, rows: unknown[][]): Generator<InsertBatch> {
+  const colCount = columns[table].length + (table === 'students' ? 1 : 0);
+  const binary = columns[table].findIndex(column => isBinaryColumn(table, column));
+  const maxRows = Math.max(1, Math.min(100, Math.floor(30000 / colCount)));
+  const limit = binary < 0 ? maxRows : Math.min(10, maxRows);
+  let batch: unknown[][] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const data = binary < 0 ? undefined : Buffer.from(String(row[binary]), 'base64');
+    const size = data?.length ?? 0;
+    if (batch.length && (batch.length === limit || bytes + size > binaryLimit)) {
+      yield { rows: batch };
+      batch = [];
+      bytes = 0;
+    }
+    const values = [...row];
+    if (table === 'students') values.push(countPendingManualGrades(JSON.parse(String(row[2]))));
+    if (data) {
+      values[binary] = data.subarray(0, binaryLimit);
+      // Existing attachments can exceed 4 MiB. Append the rest inside the same transaction.
+      if (size > binaryLimit) {
+        yield { rows: [values], tail: data.subarray(binaryLimit) };
+        continue;
+      }
+    }
+    batch.push(values);
+    bytes += size;
+  }
+  if (batch.length) yield { rows: batch };
 }
 
 // Restore to a separate empty database only. Never overwrites live students.
@@ -65,9 +136,17 @@ export async function restoreCloud(store:Store,source:string){
     if(await store.userCount()!==0)throw new Error('目標已有帳戶，拒絕覆寫；請改用全新的空資料庫。');
     for(const table of ['partner_accounts','tutor_export_audit','playbook_events','user_consents','playbook_sandbox_runs','teaching_playbooks','partner_tutors','forum_notifications','forum_reports','forum_poll_votes','forum_reactions','forum_comments','forum_images','forum_post_boosts','forum_posts','forum_profiles','ai_usage_logs','credit_operations','billing_orders','billing_accounts','billing_audit','sessions','previews','files','students','users','packs','settings','migrations'])await store.db.exec(`DELETE FROM ${table}`);
     for(const table of Object.keys(columns) as Table[]){
-      for(const row of archive.tables[table]){
-        const values=row.map((value,index)=>isBinaryColumn(table,columns[table][index])?Buffer.from(String(value),'base64'):value);
-        await store.db.prepare(`INSERT INTO ${table} (${columns[table].join(',')}) VALUES (${values.map(()=>'?').join(',')})`).run(...values);
+      const fields = table === 'students' ? [...columns.students, 'pending_grade_count'] : columns[table];
+      const tuple = '(' + fields.map(() => '?').join(',') + ')';
+      for (const { rows, tail } of chunkRowsForBatchInsert(table, archive.tables[table])) {
+        const placeholders = rows.map(() => tuple).join(',');
+        await store.db.prepare(`INSERT INTO ${table} (${fields.join(',')}) VALUES ${placeholders}`).run(...rows.flat());
+        if (tail) {
+          const append = store.db.prepare(`UPDATE ${table} SET data=data || ?::bytea WHERE id=?`);
+          for (let offset = 0; offset < tail.length; offset += binaryLimit) {
+            await append.run(tail.subarray(offset, offset + binaryLimit), rows[0][0]);
+          }
+        }
       }
     }
     const check=await store.db.prepare("SELECT body FROM settings WHERE id='encryption-check'").get();

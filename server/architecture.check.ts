@@ -416,14 +416,14 @@ function countExplicitAny(filePath: string, content?: string) {
 }
 
 const LEGACY_AST_ANY_RATCHET: Record<string, number> = {
-  'server/app.ts': 11,
+  'server/app.ts': 8,
   'server/auth-mail.ts': 5,
   'server/billing.ts': 3,
   'server/chat-service.ts': 3,
   'server/csv.ts': 3,
   'server/database.ts': 11,
   'server/forum-routes.ts': 1,
-  'server/forum.ts': 3,
+  'server/forum.ts': 2,
   'server/learning.ts': 3,
   'server/lesson-pdf.ts': 1,
   'server/partner-routes.ts': 1,
@@ -459,7 +459,7 @@ test('Harness 护栏 12（TypeScript AST 显式 any 棘轮）', () => {
 });
 
 const LEGACY_LONG_LINE_RATCHET: Record<string, number> = {
-  'server/app.ts': 39,
+  'server/app.ts': 37,
   'server/billing-routes.ts': 2,
   'server/billing.ts': 10,
   'server/chat-review.ts': 1,
@@ -477,7 +477,7 @@ const LEGACY_LONG_LINE_RATCHET: Record<string, number> = {
   'server/practice-state.ts': 6,
   'server/quadratic-practice.ts': 6,
   'server/quiz-contract.ts': 2,
-  'server/store.ts': 9,
+  'server/store.ts': 8,
   'server/studio-state.ts': 9,
   'server/studio.ts': 16,
   'server/tutors.ts': 9,
