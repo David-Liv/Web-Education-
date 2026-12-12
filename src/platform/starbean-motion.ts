@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { RefObject } from 'react';
-import { STARBEAN_SPRITE_CLIPS, computeRollingPhysics } from '../mascot-sprites';
+import {
+  STARBEAN_SPRITE_CLIPS,
+  computeRollingPhysics,
+  resolveStarBeanSpriteSrc,
+} from '../mascot-sprites';
+import type { StarBeanColor } from '../mascot-visual';
 
 const decodedSpriteSrcs = new Set<string>();
 const pendingDecodes = new Map<string, Promise<boolean>>();
-let preloadStarted = false;
+const preloadedSkins = new Set<StarBeanColor>();
 
 export function isSpriteDecoded(src: string): boolean {
   return decodedSpriteSrcs.has(src);
@@ -44,13 +49,13 @@ export function ensureSpriteDecoded(src: string): Promise<boolean> {
   return promise;
 }
 
-/** Silently pre-decodes all 10 tiny Starbean WebP clips (~267 KB total) after initial paint. */
-export function preloadAllStarBeanSprites(): void {
-  if (preloadStarted || typeof window === 'undefined') return;
-  preloadStarted = true;
+/** Silently pre-decodes all 10 Starbean WebP clips for the active skin after initial paint or skin switch. */
+export function preloadAllStarBeanSprites(color: StarBeanColor = 'amber'): void {
+  if (preloadedSkins.has(color) || typeof window === 'undefined') return;
+  preloadedSkins.add(color);
   const run = () => {
     for (const clip of Object.values(STARBEAN_SPRITE_CLIPS)) {
-      void ensureSpriteDecoded(clip.src);
+      void ensureSpriteDecoded(resolveStarBeanSpriteSrc(clip, color));
     }
   };
   const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };

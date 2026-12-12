@@ -276,8 +276,8 @@ Quick answers to everyday hiccups alongside key platform boundaries and privacy 
 
 **v1.10.9 · HD transparent WebP sprite-sheet Starbean & smooth rolling physics · 12 December 2026**
 
-- Upgraded the Starbean companion to per-action HD transparent WebP sprite strips (8-frame idle breathe/blink, laptop typing with kicking feet, and 360° solid tumble-roll loops alongside HD wave, celebrate, focus glasses, sus glare, sitting watch, exhausted flop, and sleep-mask nap poses), pausing automatically in hidden tabs for near-zero battery use.
-- Replaced timer-based rolling with 60fps GPU-composited no-slip rolling physics to eliminate body gaps, turnaround snapping and stutter, while keeping all 4 color skins, 4 accessories, edge docking and Play-with-Starbean quick actions.
+- Upgraded the Starbean companion to `pet.json` v2 manifest-driven HD transparent WebP sprite strips (8-frame idle breathe/blink, laptop typing with kicking feet, and 360° solid tumble-roll loops; 6-frame star-jump celebrate, double-poke sus glare, and sigh-puff exhausted flop loops; plus HD wave, focus glasses, sitting watch, and sleep-mask nap poses), pausing automatically in hidden tabs for near-zero battery use.
+- Replaced timer-based rolling with 60fps GPU-composited no-slip rolling physics to eliminate body gaps, turnaround snapping and stutter, while adding per-frame accessory tracking across both upright and wide poses (typing, exhausted, nap) plus region-isolated 4-color skin sprites (keeping the green backpack, gold stars, cream visor and laptop free of color cast) alongside edge docking and Play-with-Starbean quick actions.
 
 **v1.10.8 · Background AI Study Room generation & clickable Starbean return bubble · 29 November 2026**
 

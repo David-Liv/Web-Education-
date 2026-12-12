@@ -1,0 +1,512 @@
+{
+  "id": "starbean",
+  "displayName": "星豆 Starbean",
+  "description": "HOKSE DSE AI study companion mascot package",
+  "version": 2,
+  "spriteVersionNumber": 2,
+  "format": "webp-strips",
+  "basePath": "/mascot/starbean",
+  "skins": {
+    "amber": "/mascot/starbean",
+    "coral": "/mascot/starbean/skins/coral",
+    "emerald": "/mascot/starbean/skins/emerald",
+    "cobalt": "/mascot/starbean/skins/cobalt"
+  },
+  "moodMap": {
+    "idle": {
+      "default": "idle"
+    },
+    "thinking": {
+      "default": "working",
+      "compact": "focus"
+    },
+    "streaming": {
+      "default": "working",
+      "compact": "focus"
+    },
+    "quizGenerating": {
+      "default": "working",
+      "compact": "focus"
+    },
+    "grading": {
+      "default": "working",
+      "compact": "focus"
+    },
+    "exhausted": {
+      "default": "exhausted",
+      "compact": "sitting"
+    },
+    "error": {
+      "default": "exhausted",
+      "compact": "sitting"
+    },
+    "nap": {
+      "default": "nap",
+      "compact": "sitting"
+    },
+    "sleepy": {
+      "default": "nap",
+      "compact": "sitting"
+    },
+    "rolling": {
+      "default": "rolling"
+    },
+    "sitting": {
+      "default": "sitting"
+    },
+    "celebrate": {
+      "default": "celebrate"
+    },
+    "focus": {
+      "default": "focus"
+    },
+    "sus": {
+      "default": "sus"
+    },
+    "happy": {
+      "default": "hero_wave"
+    },
+    "patrol": {
+      "default": "hero_wave"
+    },
+    "dragged": {
+      "default": "hero_wave"
+    },
+    "comfort": {
+      "default": "hero_wave"
+    }
+  },
+  "clips": {
+    "idle": {
+      "file": "idle.webp",
+      "frames": 8,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 7.5,
+      "wide": false,
+      "loop": true,
+      "nativeFacing": "right",
+      "timeline": [
+        0,
+        0,
+        1,
+        2,
+        1,
+        0,
+        0,
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        0
+      ],
+      "accessoryAnchor": {
+        "leftEyeX": 103,
+        "rightEyeX": 133,
+        "eyeY": 80,
+        "lensR": 13,
+        "templeLeftX": 78,
+        "templeRightX": 147,
+        "crownX": 98,
+        "crownY": 39,
+        "earX": 123,
+        "earY": 33,
+        "frameOffsets": [
+          {
+            "dx": 0.0,
+            "dy": 0.0
+          },
+          {
+            "dx": -0.2,
+            "dy": -0.03
+          },
+          {
+            "dx": 0.46,
+            "dy": -2.36
+          },
+          {
+            "dx": -0.21,
+            "dy": 1.63
+          },
+          {
+            "dx": -0.14,
+            "dy": 0.62
+          },
+          {
+            "dx": 0.04,
+            "dy": 1.73
+          },
+          {
+            "dx": 0.4,
+            "dy": -0.78
+          },
+          {
+            "dx": -0.22,
+            "dy": -0.56
+          }
+        ]
+      }
+    },
+    "working": {
+      "file": "working.webp",
+      "frames": 8,
+      "frameWidth": 288,
+      "frameHeight": 192,
+      "fps": 10,
+      "wide": true,
+      "loop": true,
+      "nativeFacing": "locked",
+      "timeline": [
+        0,
+        1,
+        2,
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "accessoryAnchor": {
+        "leftEyeX": 100,
+        "rightEyeX": 127,
+        "eyeY": 90.5,
+        "lensR": 11.5,
+        "templeLeftX": 85,
+        "templeRightX": 148,
+        "crownX": 131,
+        "crownY": 38,
+        "earX": 152,
+        "earY": 30,
+        "frameOffsets": [
+          {
+            "dx": 0.0,
+            "dy": 0.0
+          },
+          {
+            "dx": -0.06,
+            "dy": -0.02
+          },
+          {
+            "dx": 0.0,
+            "dy": 0.06
+          },
+          {
+            "dx": 0.0,
+            "dy": 0.56
+          },
+          {
+            "dx": 0.24,
+            "dy": 1.08
+          },
+          {
+            "dx": 0.47,
+            "dy": -0.12
+          },
+          {
+            "dx": 0.04,
+            "dy": -0.18
+          },
+          {
+            "dx": 0.07,
+            "dy": -0.04
+          }
+        ]
+      }
+    },
+    "rolling": {
+      "file": "rolling.webp",
+      "frames": 8,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 12,
+      "wide": false,
+      "loop": true,
+      "nativeFacing": "locked",
+      "timeline": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    "celebrate": {
+      "file": "celebrate.webp",
+      "frames": 6,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 9,
+      "wide": false,
+      "loop": true,
+      "nativeFacing": "right",
+      "timeline": [
+        0,
+        1,
+        2,
+        3,
+        3,
+        4,
+        5,
+        0,
+        0
+      ],
+      "accessoryAnchor": {
+        "leftEyeX": 92,
+        "rightEyeX": 122,
+        "eyeY": 76,
+        "lensR": 13.5,
+        "templeLeftX": 67,
+        "templeRightX": 137,
+        "crownX": 88,
+        "crownY": 35,
+        "earX": 112,
+        "earY": 31,
+        "frameOffsets": [
+          {
+            "dx": 0.0,
+            "dy": 0.0
+          },
+          {
+            "dx": -1.29,
+            "dy": 7.98
+          },
+          {
+            "dx": 2.25,
+            "dy": -9.64
+          },
+          {
+            "dx": 3.22,
+            "dy": -9.81
+          },
+          {
+            "dx": 1.29,
+            "dy": -3.2
+          },
+          {
+            "dx": -0.8,
+            "dy": 4.64
+          }
+        ]
+      }
+    },
+    "sus": {
+      "file": "sus.webp",
+      "frames": 6,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 8,
+      "wide": false,
+      "loop": true,
+      "nativeFacing": "left",
+      "timeline": [
+        0,
+        0,
+        1,
+        2,
+        3,
+        2,
+        3,
+        4,
+        5,
+        0,
+        0,
+        0
+      ],
+      "accessoryAnchor": {
+        "leftEyeX": 71,
+        "rightEyeX": 104,
+        "eyeY": 80,
+        "lensR": 13,
+        "templeLeftX": 56,
+        "templeRightX": 128,
+        "crownX": 104,
+        "crownY": 37,
+        "earX": 79,
+        "earY": 32,
+        "frameOffsets": [
+          {
+            "dx": 0.0,
+            "dy": 0.0
+          },
+          {
+            "dx": -1.44,
+            "dy": 0.82
+          },
+          {
+            "dx": -2.45,
+            "dy": 1.43
+          },
+          {
+            "dx": -2.11,
+            "dy": 1.02
+          },
+          {
+            "dx": -1.11,
+            "dy": 0.61
+          },
+          {
+            "dx": -0.39,
+            "dy": 0.2
+          }
+        ]
+      }
+    },
+    "exhausted": {
+      "file": "exhausted.webp",
+      "frames": 6,
+      "frameWidth": 288,
+      "frameHeight": 192,
+      "fps": 6.5,
+      "wide": true,
+      "loop": true,
+      "nativeFacing": "locked",
+      "timeline": [
+        0,
+        0,
+        1,
+        2,
+        3,
+        3,
+        4,
+        5,
+        0,
+        0,
+        0
+      ],
+      "accessoryAnchor": {
+        "leftEyeX": 155,
+        "rightEyeX": 180,
+        "eyeY": 123,
+        "lensR": 10.5,
+        "templeLeftX": 141,
+        "templeRightX": 196,
+        "crownX": 168,
+        "crownY": 88,
+        "earX": 146,
+        "earY": 92,
+        "frameOffsets": [
+          {
+            "dx": 0.0,
+            "dy": 0.0
+          },
+          {
+            "dx": 0.29,
+            "dy": -1.53
+          },
+          {
+            "dx": 0.59,
+            "dy": -2.81
+          },
+          {
+            "dx": -0.99,
+            "dy": 2.97
+          },
+          {
+            "dx": -0.7,
+            "dy": 2.21
+          },
+          {
+            "dx": -0.23,
+            "dy": 0.77
+          }
+        ]
+      }
+    },
+    "hero_wave": {
+      "file": "hero_wave.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false,
+      "nativeFacing": "right",
+      "accessoryAnchor": {
+        "leftEyeX": 90,
+        "rightEyeX": 120,
+        "eyeY": 77,
+        "lensR": 13,
+        "templeLeftX": 65,
+        "templeRightX": 135,
+        "crownX": 84,
+        "crownY": 37,
+        "earX": 109,
+        "earY": 31
+      }
+    },
+    "focus": {
+      "file": "focus.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false,
+      "nativeFacing": "right",
+      "accessoryAnchor": {
+        "leftEyeX": 91,
+        "rightEyeX": 121,
+        "eyeY": 78,
+        "lensR": 13,
+        "templeLeftX": 66,
+        "templeRightX": 135,
+        "crownX": 84,
+        "crownY": 35,
+        "earX": 109,
+        "earY": 29
+      }
+    },
+    "sitting": {
+      "file": "sitting.webp",
+      "frames": 1,
+      "frameWidth": 192,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": false,
+      "loop": false,
+      "nativeFacing": "right",
+      "accessoryAnchor": {
+        "leftEyeX": 102,
+        "rightEyeX": 129,
+        "eyeY": 81,
+        "lensR": 12.5,
+        "templeLeftX": 77,
+        "templeRightX": 143,
+        "crownX": 96,
+        "crownY": 39,
+        "earX": 120,
+        "earY": 33
+      }
+    },
+    "nap": {
+      "file": "nap.webp",
+      "frames": 1,
+      "frameWidth": 288,
+      "frameHeight": 192,
+      "fps": 0,
+      "wide": true,
+      "loop": false,
+      "nativeFacing": "locked",
+      "accessoryAnchor": {
+        "leftEyeX": 54,
+        "rightEyeX": 82,
+        "eyeY": 116,
+        "lensR": 11.5,
+        "templeLeftX": 38,
+        "templeRightX": 100,
+        "crownX": 76,
+        "crownY": 63,
+        "earX": 102,
+        "earY": 46
+      }
+    }
+  }
+}

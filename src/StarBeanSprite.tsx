@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import type { StarBeanAccessory, StarBeanColor, StarBeanMood } from './mascot-events';
 import {
   STARBEAN_ACCESSORY_ANCHORS,
+  getStarBeanAccessoryOffset,
+  hasDedicatedStarBeanSkin,
   resolveStarBeanSpriteClip,
+  resolveStarBeanSpriteSrc,
   shouldFlipStarBeanSprite,
 } from './mascot-sprites';
 import type { StarBeanSpriteClip } from './mascot-sprites';
@@ -36,25 +39,35 @@ function SpriteAccessoryOverlay({
   accessory,
   clip,
   mood,
+  activeFrame,
 }: {
   accessory: StarBeanAccessory;
   clip: StarBeanSpriteClip;
   mood: StarBeanMood;
+  activeFrame: number;
 }) {
-  if (accessory === 'none' || mood === 'rolling' || clip.wide) return null;
-  if (accessory === 'glasses' && clip.id === 'focus') return null;
+  if (accessory === 'none' || mood === 'rolling') return null;
+  if (accessory === 'glasses' && (clip.id === 'focus' || clip.id === 'nap')) return null;
 
   const anchor = STARBEAN_ACCESSORY_ANCHORS[clip.id];
   if (!anchor) return null;
 
   const { leftEyeX, rightEyeX, eyeY, lensR, templeLeftX, templeRightX, crownX, crownY, earX, earY } = anchor;
+  const { dx, dy } = getStarBeanAccessoryOffset(clip.id, activeFrame);
+  const trackTransform = dx !== 0 || dy !== 0 ? `translate(${dx}, ${dy})` : undefined;
   const bridgeLeft = leftEyeX + lensR;
   const bridgeRight = rightEyeX - lensR;
   const leftRimOuter = leftEyeX - lensR;
   const rightRimOuter = rightEyeX + lensR;
 
   return (
-    <svg className="sb-sprite-acc" viewBox="0 0 192 192" fill="none" aria-hidden="true">
+    <svg
+      className="sb-sprite-acc"
+      viewBox={`0 0 ${clip.frameWidth} ${clip.frameHeight}`}
+      fill="none"
+      aria-hidden="true"
+    >
+      <g className="sb-accessory-track" transform={trackTransform}>
       {accessory === 'sprout' && (
         <g className="sb-accessory-sprout" transform={`translate(${crownX - 97}, ${crownY - 36})`}>
           <path d="M97 36 C97 25 97 19 97 14" stroke={INK} strokeWidth="5" strokeLinecap="round" />
@@ -112,6 +125,7 @@ function SpriteAccessoryOverlay({
           )}
         </g>
       )}
+      </g>
     </svg>
   );
 }
@@ -134,33 +148,74 @@ export function StarBeanSprite({
   onSpriteError,
 }: StarBeanSpriteProps) {
   const targetClip = resolveStarBeanSpriteClip(mood, compact);
-  // Double-buffered clip state: never apply targetClip's width/frames until its WebP bitmap is decoded!
-  const [displayedClip, setDisplayedClip] = useState<StarBeanSpriteClip>(targetClip);
+  const targetDedicatedSkin = hasDedicatedStarBeanSkin(color);
+  const targetSrc = resolveStarBeanSpriteSrc(targetClip, color);
+  // Double-buffered clip & skin state: never swap width/frames/src until the target WebP bitmap is decoded!
+  const [displayed, setDisplayed] = useState<{
+    clip: StarBeanSpriteClip;
+    src: string;
+    color: StarBeanColor;
+    useCssFilter: boolean;
+  }>(() => ({
+    clip: targetClip,
+    src: targetSrc,
+    color,
+    useCssFilter: !targetDedicatedSkin,
+  }));
+  const displayedClip = displayed.clip;
   const [internalFrame, setInternalFrame] = useState(0);
 
-  // Sync targetClip -> displayedClip atomically after offscreen decode (0ms when preloaded)
+  // Sync (targetClip, targetSrc) -> displayed atomically after offscreen decode (0ms when preloaded)
   useEffect(() => {
-    preloadAllStarBeanSprites();
-    if (displayedClip.src === targetClip.src) return;
-    if (isSpriteDecoded(targetClip.src)) {
-      setDisplayedClip(targetClip);
-      setInternalFrame(0);
+    preloadAllStarBeanSprites(color);
+    const nextFilter = !targetDedicatedSkin;
+    if (
+      displayed.src === targetSrc &&
+      displayed.clip.id === targetClip.id &&
+      displayed.color === color &&
+      displayed.useCssFilter === nextFilter
+    ) {
+      return;
+    }
+    const clipChanged = displayed.clip.id !== targetClip.id;
+    if (isSpriteDecoded(targetSrc)) {
+      setDisplayed({ clip: targetClip, src: targetSrc, color, useCssFilter: nextFilter });
+      if (clipChanged) setInternalFrame(0);
       return;
     }
     let cancelled = false;
-    void ensureSpriteDecoded(targetClip.src).then(ok => {
+    void ensureSpriteDecoded(targetSrc).then(async ok => {
       if (cancelled) return;
       if (ok) {
-        setDisplayedClip(targetClip);
-        setInternalFrame(0);
-      } else {
-        onSpriteError();
+        setDisplayed({ clip: targetClip, src: targetSrc, color, useCssFilter: nextFilter });
+        if (clipChanged) setInternalFrame(0);
+        return;
       }
+      if (targetSrc !== targetClip.src) {
+        const baseOk = await ensureSpriteDecoded(targetClip.src);
+        if (cancelled) return;
+        if (baseOk) {
+          setDisplayed({ clip: targetClip, src: targetClip.src, color, useCssFilter: true });
+          if (clipChanged) setInternalFrame(0);
+          return;
+        }
+      }
+      onSpriteError();
     });
     return () => {
       cancelled = true;
     };
-  }, [targetClip, displayedClip.src, onSpriteError]);
+  }, [
+    targetClip,
+    targetSrc,
+    targetDedicatedSkin,
+    color,
+    displayed.src,
+    displayed.clip.id,
+    displayed.color,
+    displayed.useCssFilter,
+    onSpriteError,
+  ]);
 
   // Animated sprite strip ticker (auto-pauses on hidden tab or reduced motion)
   useEffect(() => {
@@ -241,7 +296,8 @@ export function StarBeanSprite({
     `sb-clip-${displayedClip.id}`,
     displayedClip.wide ? 'sb-wide-scene' : '',
     animated ? 'sb-animated' : '',
-    color !== 'amber' ? `sb-skin-${color}` : '',
+    displayed.color !== 'amber' ? `sb-skin-${displayed.color}` : '',
+    displayed.useCssFilter && displayed.color !== 'amber' ? 'sb-skin-filter' : '',
     className,
   ]
     .filter(Boolean)
@@ -265,6 +321,8 @@ export function StarBeanSprite({
       data-clip={displayedClip.id}
       data-frame={activeFrame}
       data-frames={displayedClip.frames}
+      data-skin={displayed.color}
+      data-skin-mode={displayed.useCssFilter ? 'filter' : 'palette'}
     >
       {showShadow && (
         <span
@@ -281,9 +339,9 @@ export function StarBeanSprite({
           <span className={`sb-sprite-flip ${flipped ? 'is-flipped' : ''}`}>
             <span className="sb-sprite-viewport">
               <img
-                key={displayedClip.src}
+                key={displayed.src}
                 className="sb-sprite-sheet"
-                src={displayedClip.src}
+                src={displayed.src}
                 alt=""
                 draggable={false}
                 decoding="async"
@@ -294,7 +352,12 @@ export function StarBeanSprite({
                 onError={onSpriteError}
               />
             </span>
-            <SpriteAccessoryOverlay accessory={accessory} clip={displayedClip} mood={mood} />
+            <SpriteAccessoryOverlay
+              accessory={accessory}
+              clip={displayedClip}
+              mood={mood}
+              activeFrame={activeFrame}
+            />
           </span>
         </span>
       </span>

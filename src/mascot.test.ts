@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import {
+  STARBEAN_ACCESSORY_ANCHORS,
+  STARBEAN_PET_PACKAGE,
   STARBEAN_SPRITE_CLIPS,
+  compileMascotPetManifest,
   computeRollingPhysics,
+  getStarBeanAccessoryOffset,
+  hasDedicatedStarBeanSkin,
   resolveStarBeanSpriteClip,
+  resolveStarBeanSpriteSrc,
   shouldFlipStarBeanSprite,
 } from './mascot-sprites';
+import type { RawMascotPetManifest } from './mascot-sprites';
 import {
   classifyApiAiWork,
   clearMascotReaction,
@@ -315,21 +322,130 @@ describe('Starbean mascot state machine', () => {
   });
 });
 
-describe('Starbean WebP sprite sheet engine & GPU rolling physics', () => {
-  it('ships every declared WebP sprite clip in public/mascot/starbean matching pet.json', () => {
-    const manifest = JSON.parse(readFileSync('public/mascot/starbean/pet.json', 'utf8')) as {
-      clips: Record<string, { file: string; frames: number; frameWidth: number; frameHeight: number; wide: boolean }>;
+function readWebpDimensions(buf: Buffer): { width: number; height: number } {
+  expect(buf.subarray(0, 4).toString('ascii')).toBe('RIFF');
+  expect(buf.subarray(8, 12).toString('ascii')).toBe('WEBP');
+  const chunk = buf.subarray(12, 16).toString('ascii');
+  if (chunk === 'VP8X') {
+    const width = (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16)) + 1;
+    const height = (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16)) + 1;
+    return { width, height };
+  }
+  if (chunk === 'VP8L') {
+    expect(buf[20]).toBe(0x2f);
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >>> 14) & 0x3fff) + 1,
     };
+  }
+  if (chunk === 'VP8 ') {
+    return {
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  throw new Error(`Unsupported WebP header chunk: ${chunk}`);
+}
+
+describe('Starbean WebP sprite sheet engine & GPU rolling physics', () => {
+  it('enforces pet.json v2 as single source of truth with synced manifests and exact WebP pixel dimensions', () => {
+    const rawDataText = readFileSync('data/mascot/starbean/pet.json', 'utf8');
+    const rawPublicText = readFileSync('public/mascot/starbean/pet.json', 'utf8');
+    expect(rawPublicText).toBe(rawDataText);
+
+    const manifest = JSON.parse(rawDataText) as RawMascotPetManifest;
+    expect(manifest.spriteVersionNumber).toBe(2);
+    expect(STARBEAN_PET_PACKAGE.spriteVersionNumber).toBe(2);
+
+    // High-frequency reactive clips upgraded to 6-frame animated WebP strips
+    expect(STARBEAN_SPRITE_CLIPS.celebrate.frames).toBe(6);
+    expect(STARBEAN_SPRITE_CLIPS.sus.frames).toBe(6);
+    expect(STARBEAN_SPRITE_CLIPS.exhausted.frames).toBe(6);
+
     for (const [id, clip] of Object.entries(STARBEAN_SPRITE_CLIPS)) {
       const diskPath = `public${clip.src}`;
       expect(existsSync(diskPath), `missing sprite asset ${diskPath}`).toBe(true);
       const entry = manifest.clips[id];
       expect(entry, `missing pet.json entry for ${id}`).toBeDefined();
-      expect(entry.frames).toBe(clip.frames);
-      expect(entry.frameWidth).toBe(clip.frameWidth);
-      expect(entry.frameHeight).toBe(clip.frameHeight);
-      expect(entry.wide).toBe(clip.wide);
+      expect(entry!.frames).toBe(clip.frames);
+      expect(entry!.frameWidth).toBe(clip.frameWidth);
+      expect(entry!.frameHeight).toBe(clip.frameHeight);
+      expect(entry!.fps).toBe(clip.fps);
+      expect(entry!.wide).toBe(clip.wide);
+      expect(entry!.nativeFacing).toBe(clip.nativeFacing);
+      if (entry!.timeline) {
+        expect(clip.timeline).toEqual(entry!.timeline);
+        for (const frameIdx of clip.timeline!) {
+          expect(frameIdx).toBeGreaterThanOrEqual(0);
+          expect(frameIdx).toBeLessThan(clip.frames);
+        }
+      }
+
+      const dims = readWebpDimensions(readFileSync(diskPath));
+      expect(dims.width, `${id} WebP pixel width`).toBe(clip.frames * clip.frameWidth);
+      expect(dims.height, `${id} WebP pixel height`).toBe(clip.frameHeight);
     }
+  });
+
+  it('validates pet.json v2 manifest constraints and tracks per-frame accessory offsets', () => {
+    const raw = JSON.parse(readFileSync('data/mascot/starbean/pet.json', 'utf8')) as RawMascotPetManifest;
+    const badTimeline = structuredClone(raw);
+    badTimeline.clips.celebrate!.timeline = [0, 1, 99];
+    expect(() => compileMascotPetManifest(badTimeline)).toThrow(/timeline index 99 out of range/);
+
+    const badOffsets = structuredClone(raw);
+    badOffsets.clips.celebrate!.accessoryAnchor!.frameOffsets = [{ dx: 0, dy: 0 }];
+    expect(() => compileMascotPetManifest(badOffsets)).toThrow(/frameOffsets length/);
+
+    // Celebrate apex jump lifts accessories upward (dy < 0); crouch lowers them (dy > 0)
+    expect(STARBEAN_ACCESSORY_ANCHORS.celebrate?.frameOffsets).toHaveLength(6);
+    expect(getStarBeanAccessoryOffset('celebrate', 0)).toEqual({ dx: 0, dy: 0 });
+    expect(getStarBeanAccessoryOffset('celebrate', 1).dy).toBeGreaterThan(3);
+    expect(getStarBeanAccessoryOffset('celebrate', 3).dy).toBeLessThan(-7);
+
+    // Sus forward lean shifts accessories left (dx < 0) in native left-facing coordinates
+    expect(STARBEAN_ACCESSORY_ANCHORS.sus?.frameOffsets).toHaveLength(6);
+    expect(getStarBeanAccessoryOffset('sus', 2).dx).toBeLessThan(-1.5);
+
+    // Wide scenes (288x192) define calibrated accessory anchors so accessories never vanish during AI work/rest
+    for (const wideId of ['working', 'exhausted', 'nap'] as const) {
+      const anchor = STARBEAN_ACCESSORY_ANCHORS[wideId];
+      expect(anchor, `missing wide accessory anchor for ${wideId}`).toBeDefined();
+      expect(anchor!.crownX).toBeGreaterThan(20);
+      expect(anchor!.crownX).toBeLessThan(288);
+      expect(anchor!.crownY).toBeGreaterThan(20);
+      expect(anchor!.crownY).toBeLessThan(192);
+      expect(anchor!.leftEyeX).toBeLessThan(anchor!.rightEyeX);
+    }
+    expect(STARBEAN_ACCESSORY_ANCHORS.working?.frameOffsets).toHaveLength(8);
+    expect(STARBEAN_ACCESSORY_ANCHORS.exhausted?.frameOffsets).toHaveLength(6);
+  });
+
+  it('ships region-isolated palette skin WebP strips for coral, emerald, and cobalt with graceful fallback', () => {
+    for (const skin of ['amber', 'coral', 'emerald', 'cobalt'] as const) {
+      expect(hasDedicatedStarBeanSkin(skin)).toBe(true);
+    }
+    for (const [id, clip] of Object.entries(STARBEAN_SPRITE_CLIPS)) {
+      expect(resolveStarBeanSpriteSrc(clip, 'amber')).toBe(clip.src);
+      for (const skin of ['coral', 'emerald', 'cobalt'] as const) {
+        const skinSrc = resolveStarBeanSpriteSrc(clip, skin);
+        expect(skinSrc).toBe(`/mascot/starbean/skins/${skin}/${clip.file}`);
+        const diskPath = `public${skinSrc}`;
+        expect(existsSync(diskPath), `missing skin sprite ${diskPath}`).toBe(true);
+        const dims = readWebpDimensions(readFileSync(diskPath));
+        expect(dims.width, `${skin}/${id} WebP width`).toBe(clip.frames * clip.frameWidth);
+        expect(dims.height, `${skin}/${id} WebP height`).toBe(clip.frameHeight);
+      }
+    }
+
+    // Custom third-party manifest without pre-baked `skins` falls back cleanly to base clip.src
+    const raw = JSON.parse(readFileSync('data/mascot/starbean/pet.json', 'utf8')) as RawMascotPetManifest;
+    const customRaw = structuredClone(raw);
+    delete customRaw.skins;
+    const customPkg = compileMascotPetManifest(customRaw);
+    expect(hasDedicatedStarBeanSkin('cobalt', customPkg)).toBe(false);
+    expect(resolveStarBeanSpriteSrc(customPkg.clips.idle, 'cobalt', customPkg)).toBe(customPkg.clips.idle.src);
   });
 
   it('maps moods to HD WebP clips and obeys compact upright fallback & native facing', () => {

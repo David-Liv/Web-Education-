@@ -1,4 +1,5 @@
-import type { StarBeanMood } from './mascot-visual';
+import rawStarBeanManifest from '../data/mascot/starbean/pet.json';
+import type { StarBeanColor, StarBeanMood } from './mascot-visual';
 
 export type StarBeanSpriteClipId =
   | 'idle'
@@ -12,164 +13,11 @@ export type StarBeanSpriteClipId =
   | 'exhausted'
   | 'nap';
 
-export interface StarBeanSpriteClip {
-  id: StarBeanSpriteClipId;
-  src: string;
-  frames: number;
-  frameWidth: number;
-  frameHeight: number;
-  fps: number;
-  wide: boolean;
-  /** Optional custom playback frame sequence (indices into 0..frames-1) for natural pacing */
-  timeline?: readonly number[];
-  /** Native facing direction of the artwork ('right' | 'left' | 'locked') */
-  nativeFacing: 'right' | 'left' | 'locked';
-}
+export type MascotNativeFacing = 'right' | 'left' | 'locked';
 
-export const STARBEAN_SPRITE_CLIPS: Record<StarBeanSpriteClipId, StarBeanSpriteClip> = {
-  idle: {
-    id: 'idle',
-    src: '/mascot/starbean/idle.webp',
-    frames: 8,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 7.5,
-    wide: false,
-    // Gentle breathing hold -> curious eyes -> soft blink -> cheerful bounce back
-    timeline: [0, 0, 1, 2, 1, 0, 0, 0, 3, 4, 5, 6, 7, 0],
-    nativeFacing: 'right',
-  },
-  working: {
-    id: 'working',
-    src: '/mascot/starbean/working.webp',
-    frames: 8,
-    frameWidth: 288,
-    frameHeight: 192,
-    fps: 10,
-    wide: true,
-    // Energetic paw typing + gentle back-foot kicks + periodic focus blink
-    timeline: [0, 1, 2, 0, 1, 2, 3, 4, 5, 6, 7],
-    nativeFacing: 'locked',
-  },
-  rolling: {
-    id: 'rolling',
-    src: '/mascot/starbean/rolling.webp',
-    frames: 8,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 12,
-    wide: false,
-    timeline: [0, 1, 2, 3, 4, 5, 6, 7],
-    nativeFacing: 'locked',
-  },
-  hero_wave: {
-    id: 'hero_wave',
-    src: '/mascot/starbean/hero_wave.webp',
-    frames: 1,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 0,
-    wide: false,
-    nativeFacing: 'right',
-  },
-  celebrate: {
-    id: 'celebrate',
-    src: '/mascot/starbean/celebrate.webp',
-    frames: 1,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 0,
-    wide: false,
-    nativeFacing: 'right',
-  },
-  focus: {
-    id: 'focus',
-    src: '/mascot/starbean/focus.webp',
-    frames: 1,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 0,
-    wide: false,
-    nativeFacing: 'right',
-  },
-  sus: {
-    id: 'sus',
-    src: '/mascot/starbean/sus.webp',
-    frames: 1,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 0,
-    wide: false,
-    // Artwork naturally points accusingly to the left!
-    nativeFacing: 'left',
-  },
-  sitting: {
-    id: 'sitting',
-    src: '/mascot/starbean/sitting.webp',
-    frames: 1,
-    frameWidth: 192,
-    frameHeight: 192,
-    fps: 0,
-    wide: false,
-    nativeFacing: 'right',
-  },
-  exhausted: {
-    id: 'exhausted',
-    src: '/mascot/starbean/exhausted.webp',
-    frames: 1,
-    frameWidth: 288,
-    frameHeight: 192,
-    fps: 0,
-    wide: true,
-    nativeFacing: 'locked',
-  },
-  nap: {
-    id: 'nap',
-    src: '/mascot/starbean/nap.webp',
-    frames: 1,
-    frameWidth: 288,
-    frameHeight: 192,
-    fps: 0,
-    wide: true,
-    nativeFacing: 'locked',
-  },
-};
-
-export function resolveStarBeanSpriteClip(
-  mood: StarBeanMood,
-  compact = false
-): StarBeanSpriteClip {
-  switch (mood) {
-    case 'thinking':
-    case 'streaming':
-    case 'quizGenerating':
-    case 'grading':
-      return compact ? STARBEAN_SPRITE_CLIPS.focus : STARBEAN_SPRITE_CLIPS.working;
-    case 'exhausted':
-    case 'error':
-      return compact ? STARBEAN_SPRITE_CLIPS.sitting : STARBEAN_SPRITE_CLIPS.exhausted;
-    case 'nap':
-    case 'sleepy':
-      return compact ? STARBEAN_SPRITE_CLIPS.sitting : STARBEAN_SPRITE_CLIPS.nap;
-    case 'rolling':
-      return STARBEAN_SPRITE_CLIPS.rolling;
-    case 'sitting':
-      return STARBEAN_SPRITE_CLIPS.sitting;
-    case 'celebrate':
-      return STARBEAN_SPRITE_CLIPS.celebrate;
-    case 'focus':
-      return STARBEAN_SPRITE_CLIPS.focus;
-    case 'sus':
-      return STARBEAN_SPRITE_CLIPS.sus;
-    case 'happy':
-    case 'patrol':
-    case 'dragged':
-    case 'comfort':
-      return STARBEAN_SPRITE_CLIPS.hero_wave;
-    case 'idle':
-    default:
-      return STARBEAN_SPRITE_CLIPS.idle;
-  }
+export interface StarBeanAccessoryFrameOffset {
+  dx: number;
+  dy: number;
 }
 
 export interface StarBeanAccessoryAnchor {
@@ -186,83 +34,284 @@ export interface StarBeanAccessoryAnchor {
   /** Front-facing ear tip anchor for star hairclip */
   earX: number;
   earY: number;
+  /** Optional per-frame (dx, dy) tracking offsets in native 192x192 sprite coordinates */
+  frameOffsets?: readonly StarBeanAccessoryFrameOffset[];
 }
 
-/** Pixel-calibrated 192x192 overlay anchors measured directly from each WebP clip */
-export const STARBEAN_ACCESSORY_ANCHORS: Partial<Record<StarBeanSpriteClipId, StarBeanAccessoryAnchor>> = {
-  idle: {
-    leftEyeX: 103,
-    rightEyeX: 133,
-    eyeY: 80,
-    lensR: 13,
-    templeLeftX: 78,
-    templeRightX: 147,
-    crownX: 98,
-    crownY: 39,
-    earX: 123,
-    earY: 33,
-  },
-  hero_wave: {
-    leftEyeX: 90,
-    rightEyeX: 120,
-    eyeY: 77,
-    lensR: 13,
-    templeLeftX: 65,
-    templeRightX: 135,
-    crownX: 84,
-    crownY: 37,
-    earX: 109,
-    earY: 31,
-  },
-  celebrate: {
-    leftEyeX: 92,
-    rightEyeX: 122,
-    eyeY: 76,
-    lensR: 13.5,
-    templeLeftX: 67,
-    templeRightX: 137,
-    crownX: 88,
-    crownY: 35,
-    earX: 112,
-    earY: 31,
-  },
-  sitting: {
-    leftEyeX: 102,
-    rightEyeX: 129,
-    eyeY: 81,
-    lensR: 12.5,
-    templeLeftX: 77,
-    templeRightX: 143,
-    crownX: 96,
-    crownY: 39,
-    earX: 120,
-    earY: 33,
-  },
-  sus: {
-    leftEyeX: 71,
-    rightEyeX: 104,
-    eyeY: 80,
-    lensR: 13,
-    templeLeftX: 56,
-    templeRightX: 128,
-    crownX: 104,
-    crownY: 37,
-    earX: 79,
-    earY: 32,
-  },
-  focus: {
-    leftEyeX: 91,
-    rightEyeX: 121,
-    eyeY: 78,
-    lensR: 13,
-    templeLeftX: 66,
-    templeRightX: 135,
-    crownX: 84,
-    crownY: 35,
-    earX: 109,
-    earY: 29,
-  },
-};
+export interface StarBeanSpriteClip {
+  id: StarBeanSpriteClipId;
+  file: string;
+  src: string;
+  frames: number;
+  frameWidth: number;
+  frameHeight: number;
+  fps: number;
+  wide: boolean;
+  loop: boolean;
+  /** Optional custom playback frame sequence (indices into 0..frames-1) for natural hold-frame pacing */
+  timeline?: readonly number[];
+  /** Native facing direction of the artwork ('right' | 'left' | 'locked') */
+  nativeFacing: MascotNativeFacing;
+}
+
+export interface MascotMoodClipMapping {
+  default: StarBeanSpriteClipId;
+  compact?: StarBeanSpriteClipId;
+}
+
+export interface RawMascotClipEntry {
+  file: string;
+  frames: number;
+  frameWidth: number;
+  frameHeight: number;
+  fps: number;
+  wide: boolean;
+  loop?: boolean;
+  nativeFacing?: string;
+  timeline?: readonly number[];
+  accessoryAnchor?: StarBeanAccessoryAnchor;
+}
+
+export interface RawMascotPetManifest {
+  id: string;
+  displayName: string;
+  description?: string;
+  version?: number;
+  spriteVersionNumber?: number;
+  format: string;
+  basePath?: string;
+  skins?: Partial<Record<StarBeanColor, string>>;
+  moodMap?: Partial<Record<StarBeanMood, { default: string; compact?: string }>>;
+  clips: Record<string, RawMascotClipEntry>;
+}
+
+export interface CompiledMascotPetPackage {
+  id: string;
+  displayName: string;
+  spriteVersionNumber: number;
+  basePath: string;
+  skins: Partial<Record<StarBeanColor, string>>;
+  clips: Record<StarBeanSpriteClipId, StarBeanSpriteClip>;
+  accessoryAnchors: Partial<Record<StarBeanSpriteClipId, StarBeanAccessoryAnchor>>;
+  moodMap: Partial<Record<StarBeanMood, MascotMoodClipMapping>>;
+}
+
+const REQUIRED_CLIP_IDS: readonly StarBeanSpriteClipId[] = [
+  'idle',
+  'working',
+  'rolling',
+  'hero_wave',
+  'celebrate',
+  'focus',
+  'sus',
+  'sitting',
+  'exhausted',
+  'nap',
+];
+
+function isClipId(value: string): value is StarBeanSpriteClipId {
+  return (REQUIRED_CLIP_IDS as readonly string[]).includes(value);
+}
+
+function isNativeFacing(value: unknown): value is MascotNativeFacing {
+  return value === 'right' || value === 'left' || value === 'locked';
+}
+
+/**
+ * Pure deterministic compiler turning a Codex-style `pet.json` v2 manifest into validated
+ * runtime clip tables, mood routing, and per-frame accessory anchors (Single Source of Truth).
+ */
+export function compileMascotPetManifest(raw: RawMascotPetManifest): CompiledMascotPetPackage {
+  if (!raw || typeof raw.id !== 'string' || !raw.id.trim()) {
+    throw new Error('Invalid mascot pet.json: non-empty "id" is required.');
+  }
+  const basePath = (raw.basePath ?? `/mascot/${raw.id}`).replace(/\/+$/, '');
+  const spriteVersionNumber = raw.spriteVersionNumber ?? raw.version ?? 1;
+
+  const clips = {} as Record<StarBeanSpriteClipId, StarBeanSpriteClip>;
+  const accessoryAnchors: Partial<Record<StarBeanSpriteClipId, StarBeanAccessoryAnchor>> = {};
+
+  for (const id of REQUIRED_CLIP_IDS) {
+    const entry = raw.clips?.[id];
+    if (!entry) {
+      throw new Error(`Invalid mascot pet.json (${raw.id}): missing required clip "${id}".`);
+    }
+    if (!Number.isInteger(entry.frames) || entry.frames < 1) {
+      throw new Error(`Invalid mascot pet.json (${raw.id}.${id}): frames must be an integer >= 1.`);
+    }
+    if (
+      !Number.isInteger(entry.frameWidth) ||
+      entry.frameWidth <= 0 ||
+      !Number.isInteger(entry.frameHeight) ||
+      entry.frameHeight <= 0
+    ) {
+      throw new Error(
+        `Invalid mascot pet.json (${raw.id}.${id}): frameWidth and frameHeight must be positive integers.`
+      );
+    }
+    if (typeof entry.fps !== 'number' || entry.fps < 0 || !Number.isFinite(entry.fps)) {
+      throw new Error(`Invalid mascot pet.json (${raw.id}.${id}): fps must be a finite number >= 0.`);
+    }
+    const nativeFacing: MascotNativeFacing =
+      entry.nativeFacing === undefined
+        ? entry.wide
+          ? 'locked'
+          : 'right'
+        : isNativeFacing(entry.nativeFacing)
+          ? entry.nativeFacing
+          : (() => {
+              throw new Error(
+                `Invalid mascot pet.json (${raw.id}.${id}): invalid nativeFacing "${String(entry.nativeFacing)}".`
+              );
+            })();
+
+    let timeline: readonly number[] | undefined;
+    if (entry.timeline !== undefined) {
+      if (!Array.isArray(entry.timeline) || entry.timeline.length === 0) {
+        throw new Error(`Invalid mascot pet.json (${raw.id}.${id}): timeline must be a non-empty array.`);
+      }
+      for (const step of entry.timeline) {
+        if (!Number.isInteger(step) || step < 0 || step >= entry.frames) {
+          throw new Error(
+            `Invalid mascot pet.json (${raw.id}.${id}): timeline index ${String(step)} out of range 0..${entry.frames - 1}.`
+          );
+        }
+      }
+      timeline = [...entry.timeline];
+    }
+
+    if (entry.accessoryAnchor) {
+      const anchor = entry.accessoryAnchor;
+      if (anchor.frameOffsets !== undefined) {
+        if (anchor.frameOffsets.length !== entry.frames) {
+          throw new Error(
+            `Invalid mascot pet.json (${raw.id}.${id}): frameOffsets length (${anchor.frameOffsets.length}) must equal frames (${entry.frames}).`
+          );
+        }
+        for (const off of anchor.frameOffsets) {
+          if (!Number.isFinite(off.dx) || !Number.isFinite(off.dy)) {
+            throw new Error(`Invalid mascot pet.json (${raw.id}.${id}): non-finite frameOffsets entry.`);
+          }
+        }
+      }
+      accessoryAnchors[id] = {
+        ...anchor,
+        ...(anchor.frameOffsets
+          ? { frameOffsets: anchor.frameOffsets.map(o => ({ dx: o.dx, dy: o.dy })) }
+          : {}),
+      };
+    }
+
+    const cleanFile = entry.file.replace(/^\/+/, '');
+    clips[id] = {
+      id,
+      file: cleanFile,
+      src: `${basePath}/${cleanFile}`,
+      frames: entry.frames,
+      frameWidth: entry.frameWidth,
+      frameHeight: entry.frameHeight,
+      fps: entry.fps,
+      wide: Boolean(entry.wide),
+      loop: entry.loop ?? entry.frames > 1,
+      ...(timeline ? { timeline } : {}),
+      nativeFacing,
+    };
+  }
+
+  const skins: Partial<Record<StarBeanColor, string>> = { amber: basePath };
+  if (raw.skins) {
+    for (const colorKey of ['amber', 'coral', 'emerald', 'cobalt'] as const) {
+      const dir = raw.skins[colorKey];
+      if (typeof dir === 'string' && dir.trim()) {
+        skins[colorKey] = dir.trim().replace(/\/+$/, '');
+      }
+    }
+  }
+
+  const moodMap: Partial<Record<StarBeanMood, MascotMoodClipMapping>> = {};
+  if (raw.moodMap) {
+    for (const [moodKey, mapping] of Object.entries(raw.moodMap)) {
+      if (!mapping) continue;
+      if (!isClipId(mapping.default)) {
+        throw new Error(
+          `Invalid mascot pet.json (${raw.id}): mood "${moodKey}" references unknown default clip "${mapping.default}".`
+        );
+      }
+      if (mapping.compact !== undefined && !isClipId(mapping.compact)) {
+        throw new Error(
+          `Invalid mascot pet.json (${raw.id}): mood "${moodKey}" references unknown compact clip "${mapping.compact}".`
+        );
+      }
+      moodMap[moodKey as StarBeanMood] = {
+        default: mapping.default,
+        ...(mapping.compact ? { compact: mapping.compact } : {}),
+      };
+    }
+  }
+
+  return {
+    id: raw.id,
+    displayName: raw.displayName,
+    spriteVersionNumber,
+    basePath,
+    skins,
+    clips,
+    accessoryAnchors,
+    moodMap,
+  };
+}
+
+export const STARBEAN_PET_PACKAGE: CompiledMascotPetPackage = compileMascotPetManifest(
+  rawStarBeanManifest as RawMascotPetManifest
+);
+
+export const STARBEAN_SPRITE_CLIPS: Record<StarBeanSpriteClipId, StarBeanSpriteClip> =
+  STARBEAN_PET_PACKAGE.clips;
+
+export const STARBEAN_ACCESSORY_ANCHORS: Partial<Record<StarBeanSpriteClipId, StarBeanAccessoryAnchor>> =
+  STARBEAN_PET_PACKAGE.accessoryAnchors;
+
+export function resolveStarBeanSpriteClip(
+  mood: StarBeanMood,
+  compact = false,
+  pkg: CompiledMascotPetPackage = STARBEAN_PET_PACKAGE
+): StarBeanSpriteClip {
+  const mapped = pkg.moodMap[mood];
+  if (mapped) {
+    const clipId = compact && mapped.compact ? mapped.compact : mapped.default;
+    return pkg.clips[clipId];
+  }
+  return pkg.clips.idle;
+}
+
+export function getStarBeanAccessoryOffset(
+  clipId: StarBeanSpriteClipId,
+  frameIndex: number,
+  pkg: CompiledMascotPetPackage = STARBEAN_PET_PACKAGE
+): StarBeanAccessoryFrameOffset {
+  const offsets = pkg.accessoryAnchors[clipId]?.frameOffsets;
+  if (!offsets || offsets.length === 0) return { dx: 0, dy: 0 };
+  const idx = ((frameIndex % offsets.length) + offsets.length) % offsets.length;
+  return offsets[idx] ?? { dx: 0, dy: 0 };
+}
+
+export function hasDedicatedStarBeanSkin(
+  color: StarBeanColor,
+  pkg: CompiledMascotPetPackage = STARBEAN_PET_PACKAGE
+): boolean {
+  return color === 'amber' || Boolean(pkg.skins[color]);
+}
+
+export function resolveStarBeanSpriteSrc(
+  clip: StarBeanSpriteClip,
+  color: StarBeanColor = 'amber',
+  pkg: CompiledMascotPetPackage = STARBEAN_PET_PACKAGE
+): string {
+  if (color === 'amber') return clip.src;
+  const skinBase = pkg.skins[color];
+  if (!skinBase) return clip.src;
+  return `${skinBase}/${clip.file}`;
+}
 
 export function shouldFlipStarBeanSprite(
   clip: StarBeanSpriteClip,
